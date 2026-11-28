@@ -198,7 +198,8 @@ DERIVATIVE = [re.compile(p, re.I) for p in (
     r"\(?\s*TV\s*Size\s*\)?", r"\(?\s*(TV|Short)\s*(Ver\.?|Version|Edit)\s*\)?",
     r"\(?\s*Instrumental\s*\)?", r"\(?\s*Off\s*Vocal\s*\)?", r"\(?\s*Karaoke\s*\)?",
     r"\s*[(\[][^()\[\]]*\b(Remix(ed)?|RMX)\b[^()\[\]]*[)\]]", r"\s+(Remix|RMX)(\s*\.?\s*\d+)?\s*$")]
-TRAILING = re.compile(r"\s*(\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）|【[^【】]*】|～[^～]*～|〜[^〜]*〜|[-－][^-－]*[-－])\s*$")
+TRAILING = re.compile(r"\s*(\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）|【[^【】]*】|～[^～]*～|〜[^〜]*〜|[-－][^-－]*[-－]"
+                      r"|(\S*版|ファミリーコンピュータ|スーパーファミコン|ディスクシステム|アーケード|PCエンジン|ゲームボーイ|メガドライブ|X68000|MSX2?)?「[^」]*」\s*より)\s*$")  # "「悪魔城伝説」より": where a piece was taken from
 
 
 def strip_notes(title):
