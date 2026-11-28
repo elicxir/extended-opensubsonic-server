@@ -118,6 +118,17 @@ TEST(Suggest, BaseTitleAndDerivativeSubtype) {
   EXPECT_EQ(suggest::base_title("Theme -Off Vocal-", cfg), "theme");
   EXPECT_EQ(suggest::base_title("戦闘 (Piano Ver.)", cfg), "戦闘");
   EXPECT_EQ(suggest::base_title("Theme", cfg), "theme");
+  // Where a piece was taken from, with or without brackets around it.
+  EXPECT_EQ(suggest::base_title("漆黒の進攻 「悪魔城ドラキュラ 蒼月の十字架」より [悪魔城ドラキュラ Harmony of Despair]", cfg),
+            suggest::base_title("漆黒の進攻 [悪魔城ドラキュラ 蒼月の十字架][NDS]", cfg));
+  EXPECT_EQ(suggest::base_title("Aquarius FC版「悪魔城伝説」より", cfg), "aquarius");
+  EXPECT_EQ(suggest::base_title("Vampire Killer ファミリーコンピュータ「悪魔城ドラキュラ」より [Harmony of Despair]", cfg),
+            "vampirekiller");
+  EXPECT_EQ(suggest::base_title("夜まで待てない アーケード「悪魔城ドラキュラ」より", cfg), suggest::base_title("夜まで待てない", cfg));
+  EXPECT_EQ(suggest::base_title("Aquarius [5面] (「悪魔城伝説」より)", cfg), "aquarius");
+  EXPECT_EQ(suggest::base_title("「悪魔城伝説」より", cfg), suggest::base_title("「悪魔城伝説」より ", cfg));  // never emptied
+  EXPECT_NE(suggest::base_title("「悪魔城伝説」より", cfg), "");
+  EXPECT_NE(suggest::base_title("「月」より遠く", cfg), suggest::base_title("遠く", cfg));  // only at the end
   EXPECT_EQ(suggest::derivative_subtype("Theme (TV Size)", cfg), "tv_size");
   EXPECT_EQ(suggest::derivative_subtype("Theme (Instrumental)", cfg), "instrumental");
   EXPECT_EQ(suggest::derivative_subtype("Theme (Off Vocal)", cfg), "off_vocal");
@@ -314,6 +325,54 @@ TEST_F(M3Test, VirtualAlbums) {
                                     {"DATE", {"2021"}}, {"TRACKNUMBER", {n}}});
   scanner->scan(false);
   EXPECT_FALSE(conn->scalar_int("SELECT 1 FROM album WHERE name = 'Game Y Soundtrack'"));
+}
+
+// A song with no composition joins the one composition whose songs have its title and
+// composers, even when that composition is named differently (as those from MusicBrainz are).
+TEST_F(M3Test, SameCompositionJoinsByItsSongs) {
+  test::make_flac(music / "Other/05.flac", 540,
+                  {{"TITLE", {"Main Theme 「Game X」より [Arrange Album]"}}, {"ALBUM", {"Other"}}, {"ARTIST", {"Kato"}},
+                   {"COMPOSER", {"Sato"}}, {"TRACKNUMBER", {"5"}}});
+  scanner->scan(false);
+  auto comp = *conn->scalar_text("SELECT id FROM composition WHERE name = 'Main Theme'");
+  auto joining = [&]() -> std::optional<json> {
+    auto st = conn->prepare("SELECT payload, evidence, score FROM suggestion WHERE rule = 'same_composition' "
+                            "AND status = 'pending' AND payload LIKE ?");
+    st.bind(1, "%" + track("Other/05.flac") + "%");
+    if (!st.step()) return std::nullopt;
+    return json{{"payload", json::parse(st.text(0))},
+                {"evidence", st.is_null(1) ? json(nullptr) : json::parse(st.text(1))},
+                {"score", st.real(2)}};
+  };
+  // By the composition's own name, as before.
+  auto by_name = joining();
+  ASSERT_TRUE(by_name);
+  EXPECT_EQ((*by_name)["payload"]["compositionId"], comp);
+  EXPECT_EQ((*by_name)["payload"]["tracks"], json::array({track("Other/05.flac")}));
+
+  // Named after something else: found through its songs, and the suggestion says which.
+  conn->run("DELETE FROM suggestion WHERE rule = 'same_composition'");
+  conn->run("UPDATE composition SET name = 'Main Theme (Opening Stage)', name_norm = 'mainthemeopeningstage'");
+  conn->run("UPDATE track SET duration_ms = 95000 WHERE path = 'Other/05.flac'");  // not a jingle
+  suggest::run_rules(*conn, cfg);
+  auto by_songs = joining();
+  ASSERT_TRUE(by_songs);
+  EXPECT_EQ((*by_songs)["payload"]["compositionId"], comp);
+  EXPECT_EQ((*by_songs)["evidence"]["reason"], "joins_composition");
+  EXPECT_NE((*by_songs)["evidence"]["matched"]["name"].get<std::string>().find("Main Theme"), std::string::npos);
+  EXPECT_DOUBLE_EQ((*by_songs)["score"].get<double>(), 1.0);
+
+  // Two compositions with such songs: it is not clear which, so nothing is suggested.
+  conn->run("DELETE FROM suggestion WHERE rule = 'same_composition'");
+  conn->run("INSERT INTO composition (id, name, name_norm, source, created_at, updated_at) "
+            "VALUES ('other-comp', 'Another', 'another', 3, 0, 0)");
+  conn->run("INSERT INTO arrangement (id, composition_id, kind, is_implicit, source, created_at, updated_at) "
+            "VALUES ('other-arr', 'other-comp', 'original', 1, 3, 0, 0)");
+  auto st = conn->prepare("INSERT INTO track_arrangement (track_id, arrangement_id, source) VALUES (?, 'other-arr', 3)");
+  st.bind(1, track("Box/01.flac"));
+  st.step();
+  suggest::run_rules(*conn, cfg);
+  EXPECT_FALSE(joining());
 }
 
 TEST_F(M3Test, RuleSuggestions) {

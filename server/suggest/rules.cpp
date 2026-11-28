@@ -30,10 +30,13 @@ std::vector<std::regex> compile(const std::vector<std::string>& patterns) {
   return out;
 }
 
-// Trailing bracketed notes: "(Piano Ver.)", "[Remastered]", "～arrange～", "【...】".
+// Trailing notes: "(Piano Ver.)", "[Remastered]", "～arrange～", "【...】", and where a
+// piece was taken from, written without brackets: "「悪魔城伝説」より", "FC版「悪魔城伝説」より",
+// "アーケード「悪魔城ドラキュラ」より" (a machine's name right before the 「 goes with it).
+// (std::regex sees UTF-8 bytes, so "anything but 」" is spelled with a lookahead.)
 const std::regex& trailing_brackets() {
   static const std::regex re(
-      R"(\s*(\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）|【[^【】]*】|～[^～]*～|〜[^〜]*〜|-[^-]*-)\s*$)");
+      R"(\s*(\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）|【[^【】]*】|～[^～]*～|〜[^〜]*〜|-[^-]*-|(\S*版|ファミリーコンピュータ|スーパーファミコン|ディスクシステム|アーケード|PCエンジン|ゲームボーイ|メガドライブ|X68000|MSX2?)?「(?:(?!」).)*」\s*より)\s*$)");
   return re;
 }
 
@@ -161,6 +164,13 @@ int64_t run_rules(db::Connection& c, const Config& cfg) {
   for (const auto& t : tracks)
     if (t.composition.empty() && !t.base.empty() && !t.composers.empty())
       groups[t.base + "|" + set_key(t.composers)].push_back(&t);
+  // Compositions by the base title and composers of the songs already in them: a
+  // composition made from MusicBrainz is named after the work there ("Aquarius
+  // (水没都市ステージ)"), so its own name often is not the base title of its songs.
+  std::map<std::string, std::map<std::string, const Track*>> linked;  // key -> composition -> one of its songs
+  for (const auto& t : tracks)
+    if (!t.composition.empty() && !t.base.empty() && !t.composers.empty())
+      linked[t.base + "|" + set_key(t.composers)].emplace(t.composition, &t);
   for (const auto& [key, members] : groups) {
     auto existing = c.scalar_text(
         "SELECT co.id FROM composition co WHERE co.name_norm = ? AND ("
@@ -168,6 +178,15 @@ int64_t run_rules(db::Connection& c, const Config& cfg) {
         "  JOIN artist a ON a.id = p.artist_id WHERE p.entity_type = 'composition' AND p.entity_id = co.id "
         "  AND p.role = 'composer' ORDER BY n)) = ? LIMIT 1",
         members.front()->base, set_key(members.front()->composers));
+    // Failing that, the one composition whose songs share this title and these composers.
+    // With several such compositions it is not clear which one is meant: none is picked.
+    const Track* like = nullptr;
+    if (!existing) {
+      if (auto it = linked.find(key); it != linked.end() && it->second.size() == 1) {
+        existing = it->second.begin()->first;
+        like = it->second.begin()->second;
+      }
+    }
     if (members.size() < 2 && !existing) continue;
     json ids = json::array();
     for (auto* m : members) ids.push_back(m->id);
@@ -180,7 +199,20 @@ int64_t run_rules(db::Connection& c, const Config& cfg) {
                     {"composers", composers},
                     {"tracks", ids}};
     if (existing) payload["compositionId"] = *existing;
-    Candidate cand{"same_composition", fp("same_composition|" + key), payload};
+    // Joining a composition is a suggestion of its own, about these songs: the group that
+    // made the composition was decided under the plain key, and that decision must not
+    // swallow songs that turn up later.
+    std::string print = "same_composition|" + key;
+    if (existing) {
+      print += "|join|" + *existing;
+      for (auto* m : members) print += "|" + m->id;
+    }
+    Candidate cand{"same_composition", fp(print), payload};
+    if (like)
+      cand.evidence = json{{"reason", "joins_composition"},
+                           {"matched", {{"type", "track"}, {"id", like->id}, {"name", like->title}}},
+                           {"note", "A song of this composition has the same title (notes removed) and composers."}}
+                          .dump();
     if (std::all_of(members.begin(), members.end(), [](auto* m) { return m->duration_ms <= kJingleMs; })) {
       int64_t longest = 0;
       for (auto* m : members) longest = std::max(longest, m->duration_ms);

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Experimental: find compositions and arrangements in an eos library from MusicBrainz.
 
-For each physical album in eos, find the MusicBrainz release, pair tracks with its
+For each physical album in eos, find the MusicBrainz release (by title; failing that,
+by the catalogue number in the files' tags, then by the album artist and the number of
+tracks on each disc, since a release is often filed under its title in another
+language), pair tracks with its
 recordings (by disc/track position, checked by duration), read the works the
 recordings perform and the work-to-work "arrangement" relationships, and propose to
 eos (POST /ext/suggestions) that tracks performing related works belong to one
@@ -114,6 +117,17 @@ class Eos:
             return json.loads(text) if text else None
 
 
+def song_tags(eos, songs):
+    """The tags of an album's first song as they are in the file ({} from a server
+    without GET /ext/songs/{id}/detail)."""
+    if not songs:
+        return {}
+    try:
+        return eos.call("GET", f"/ext/songs/{songs[0]['id']}/detail").get("tags", {})
+    except (urllib.error.URLError, ValueError):
+        return {}
+
+
 def norm(s):
     s = unicodedata.normalize("NFKC", s or "").casefold()
     s = "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in s)
@@ -147,15 +161,111 @@ def find_release(album, songs):
     return None, f"no release with {want} tracks (closest: {best[1]['title'] if best else '-'})"
 
 
+def catalog_numbers(tags):
+    """The CATALOGNUMBER tags as MusicBrainz files them: of a range ("UPCH-1411~4") the
+    first number."""
+    out = []
+    for value in tags.get("CATALOGNUMBER", []):
+        for part in re.split(r"[;,/]", value):
+            number = re.split(r"[~〜～]", part.strip())[0].strip()
+            if number and number not in out:
+                out.append(number)
+    return out
+
+
+def releases_by_tags(tags, songs, skip=()):
+    """Releases the files' own tags point at: the MusicBrainz release id when the files
+    carry one, then the catalogue number (the same on every pressing of one edition,
+    whatever language the title is filed in)."""
+    out = [{"id": i, "title": i} for i in tags.get("MUSICBRAINZ_ALBUMID", []) if i not in skip]
+    for number in catalog_numbers(tags):
+        res = mb_get("release/", query=f'catno:"{lucene(number)}"', limit=10)
+        out += [r for r in res.get("releases", []) if r["id"] not in skip and all(r["id"] != o["id"] for o in out)]
+    want = len(songs)
+    out.sort(key=lambda r: ("track-count" in r and r["track-count"] != want, r.get("status", "Official") != "Official"))
+    return out[:5]
+
+
+def artist_id(name):
+    """The MusicBrainz artist of that name or alias ("ウラディミール・ホロヴィッツ" is an
+    alias of Vladimir Horowitz), or None."""
+    res = mb_get("artist/", query=f'artist:"{lucene(name)}" OR alias:"{lucene(name)}"', limit=3)
+    for a in res.get("artists", []):
+        if a.get("score", 0) >= 90:
+            return a["id"]
+    return None
+
+
+def releases_by_artist(album, songs, skip=()):
+    """Releases credited to the album's artist with the same number of tracks on each disc.
+
+    For albums the title search misses: MusicBrainz files "シグマ ハーモニクス オリジナル・
+    サウンドトラック" as "SIGMA HARMONICS Original Soundtrack". The lengths of the tracks
+    decide afterwards whether it really is the same release."""
+    artist = album.get("displayArtist") or album.get("artist") or ""
+    if not artist:
+        return []
+    discs = {}
+    for s in songs:
+        discs[s.get("discNumber", 1)] = discs.get(s.get("discNumber", 1), 0) + 1
+    want = sorted(discs.values())
+    def same_discs(res):
+        return [r for r in res.get("releases", [])
+                if r["id"] not in skip and sorted(m.get("track-count", 0) for m in r.get("media", [])) == want]
+
+    out = same_discs(mb_get("release/", query=f'tracks:{len(songs)} AND artist:"{lucene(artist)}"', limit=25))
+    if not out:
+        # The credit is spelled differently there: ask for the artist by name and alias.
+        arid = artist_id(artist)
+        if arid:
+            out = same_discs(mb_get("release/", query=f"tracks:{len(songs)} AND arid:{arid}", limit=25))
+    out.sort(key=lambda r: (r.get("status") != "Official", -r.get("score", 0)))
+    return out[:5]
+
+
+def match_release(album, songs, tags=None):
+    """The release of an album with its tracks paired: (release, pairs, mismatched, how),
+    or (None, {}, 0, why not). A release counts only when most tracks have a partner of
+    the same place and length; a title alone has matched other albums before.
+
+    Tried in turn: the title, what the files' tags say (`tags` of one of the album's
+    songs: release id, catalogue number), the album artist with the track counts."""
+    found, why = find_release(album, songs)
+    queue = [(found, "title", 0.5)] if found else []
+    later = [lambda: [(r, "catalogue number", 0.8) for r in releases_by_tags(tags or {}, songs, tried)],
+             lambda: [(r, "artist and track counts", 0.8) for r in releases_by_artist(album, songs, tried)]]
+    tried = set()
+    while True:
+        if not queue:
+            if not later:
+                return None, {}, 0, why
+            queue = later.pop(0)()
+            continue
+        rel, how, share = queue.pop(0)
+        tried.add(rel["id"])
+        release = mb_get(f"release/{rel['id']}",
+                         inc="recordings+recording-level-rels+work-rels+work-level-rels+artist-rels")
+        pairs, mismatched = pair_tracks(songs, release)
+        if len(pairs) >= share * len(songs):
+            return release, pairs, mismatched, how
+        why = f"{rel['title']}: only {len(pairs)}/{len(songs)} tracks have the same place and length"
+
+
 def pair_tracks(songs, release):
     """eos song id -> MusicBrainz track (by disc and track number, duration within 5 s)."""
     by_pos = {}
     for m in release.get("media", []):
         for t in m.get("tracks", []):
             by_pos[(m.get("position", 1), t.get("position"))] = t
+    # Disc numbers the release does not have (a lone disc tagged "2", the discs of a box
+    # counted on from an earlier one): as many discs on both sides are taken in order.
+    discs = sorted({s.get("discNumber", 1) for s in songs})
+    positions = sorted({m.get("position", 1) for m in release.get("media", [])})
+    disc_of = dict(zip(discs, positions)) if len(discs) == len(positions) and discs != positions else {}
     pairs, mismatched = {}, 0
     for s in songs:
-        t = by_pos.get((s.get("discNumber", 1), s.get("track")))
+        disc = s.get("discNumber", 1)
+        t = by_pos.get((disc_of.get(disc, disc), s.get("track")))
         if not t:
             continue
         mb_len = (t.get("length") or t["recording"].get("length") or 0) / 1000
@@ -198,7 +308,8 @@ DERIVATIVE = [re.compile(p, re.I) for p in (
     r"\(?\s*TV\s*Size\s*\)?", r"\(?\s*(TV|Short)\s*(Ver\.?|Version|Edit)\s*\)?",
     r"\(?\s*Instrumental\s*\)?", r"\(?\s*Off\s*Vocal\s*\)?", r"\(?\s*Karaoke\s*\)?",
     r"\s*[(\[][^()\[\]]*\b(Remix(ed)?|RMX)\b[^()\[\]]*[)\]]", r"\s+(Remix|RMX)(\s*\.?\s*\d+)?\s*$")]
-TRAILING = re.compile(r"\s*(\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）|【[^【】]*】|～[^～]*～|〜[^〜]*〜|[-－][^-－]*[-－])\s*$")
+TRAILING = re.compile(r"\s*(\([^()]*\)|\[[^\[\]]*\]|（[^（）]*）|【[^【】]*】|～[^～]*～|〜[^〜]*〜|[-－][^-－]*[-－]"
+                      r"|(\S*版|ファミリーコンピュータ|スーパーファミコン|ディスクシステム|アーケード|PCエンジン|ゲームボーイ|メガドライブ|X68000|MSX2?)?「[^」]*」\s*より)\s*$")  # "「悪魔城伝説」より": where a piece was taken from
 
 
 def strip_notes(title):
@@ -273,13 +384,11 @@ def main():
         songs = eos.call("GET", f"/ext/albums/{album['id']}")["song"]
         stats["tracks"] += len(songs)
         all_songs += [dict(s, albumName=album["name"]) for s in songs]
-        found, why = find_release(album, songs)
-        if not found:
-            print(f"  ✗ {album['name']}: {why}")
+        release, pairs, mismatched, how = match_release(album, songs, song_tags(eos, songs))
+        if not release:
+            print(f"  ✗ {album['name']}: {how}")
             continue
-        release = mb_get(f"release/{found['id']}",
-                         inc="recordings+recording-level-rels+work-rels+work-level-rels+artist-rels")
-        pairs, mismatched = pair_tracks(songs, release)
+        found = {"id": release["id"]}
         fill_recording_works(pairs, album["name"])
         stats["albums_matched"] += 1
         stats["tracks_paired"] += len(pairs)
@@ -318,7 +427,8 @@ def main():
                 elif r.get("type") == "parts" and r.get("direction") == "backward":
                     info["parent"] = (other["id"], other["title"])
         stats["tracks_with_work"] += with_work
-        print(f"  ✓ {album['name']}: release {found['id']}, {len(pairs)}/{len(songs)} tracks paired, "
+        print(f"  ✓ {album['name']}: release {found['id']}" + ("" if how == "title" else f" (found by {how})")
+              + f", {len(pairs)}/{len(songs)} tracks paired, "
               f"{with_work} with a work" + (f", {mismatched} length mismatches" if mismatched else ""))
 
     # Group works connected by "arrangement" into one composition, rooted at the original.
