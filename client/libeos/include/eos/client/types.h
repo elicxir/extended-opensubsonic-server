@@ -276,6 +276,28 @@ struct SongVersions {
   std::vector<RelatedItem> related;
 };
 
+// GET /ext/artists: every artist, whatever they did.
+struct ArtistInfo {
+  std::string id, name;
+  std::optional<std::string> sort_name, music_brainz_id;
+  std::vector<std::string> roles;  // albumartist, artist, composer, lyricist, arranger, conductor, performer
+  int album_count = 0;             // albums they are the album artist of
+  int song_count = 0;              // songs whose tags name them
+  std::string cover_art;           // empty when the artist has no picture
+};
+
+// GET /ext/artists/{id}: the songs an artist is credited on, for one role.
+struct ArtistCredit {
+  std::string role;
+  std::vector<Song> songs;
+};
+
+struct ArtistDetail {
+  ArtistInfo artist;
+  std::vector<Album> albums;          // as album artist; empty for a composer or a guest
+  std::vector<ArtistCredit> credits;  // roles in a fixed order, only those with songs
+};
+
 // Where a link came from (docs/link-origin.md).
 struct LinkInfo {
   std::string provenance;            // manual, tag, rule, llm

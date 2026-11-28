@@ -55,28 +55,111 @@ json image_json(db::Connection& db, const std::string& artist) {
           {"updated", iso_time(st.int64(5))}};
 }
 
+// Artists as the list gives them: id, name, roles, how many albums are theirs and how
+// many songs credit them, and coverArt for those with a picture. One artist when `only`
+// is set, else everybody in reading order.
+json artist_rows(db::Connection& db, const std::string* only) {
+  json items = json::array();
+  auto st = db.prepare(std::string(
+      "SELECT a.id, a.name, a.sort_name, a.mbz_artist_id, ai.updated_at, "
+      "  (SELECT json_group_array(role) FROM (SELECT DISTINCT p.role AS role FROM participant p "
+      "   WHERE p.artist_id = a.id ORDER BY 1)), "
+      "  (SELECT COUNT(DISTINCT p.entity_id) FROM participant p JOIN album al ON al.id = p.entity_id "
+      "   WHERE p.entity_type = 'album' AND p.role = 'albumartist' AND p.artist_id = a.id AND al.missing = 0), "
+      "  (SELECT COUNT(DISTINCT p.entity_id) FROM participant p JOIN track t ON t.id = p.entity_id "
+      "   WHERE p.entity_type = 'track' AND p.artist_id = a.id AND t.missing = 0) "
+      "FROM artist a LEFT JOIN artist_image ai ON ai.artist_id = a.id ") +
+      (only ? "WHERE a.id = ?1 " : "") + "ORDER BY COALESCE(a.sort_name, a.name), a.id");
+  if (only) st.bind(1, *only);
+  while (st.step()) {
+    json j = {{"id", st.text(0)},
+              {"name", st.text(1)},
+              {"sortName", st.is_null(2) ? json(nullptr) : json(st.text(2))},
+              {"musicBrainzId", st.is_null(3) ? json(nullptr) : json(st.text(3))},
+              {"roles", json::parse(st.text(5), nullptr, false)},
+              {"albumCount", st.int64(6)},
+              {"songCount", st.int64(7)}};
+    if (!st.is_null(4)) j["coverArt"] = artist_cover_id(st.text(0), st.int64(4));
+    items.push_back(std::move(j));
+  }
+  return items;
+}
+
+// The order the roles of an artist's page come in; anything else follows by name.
+int role_rank(const std::string& role) {
+  static const char* order[] = {"artist", "composer", "lyricist", "arranger", "conductor", "performer"};
+  for (int i = 0; i < 6; ++i)
+    if (role == order[i]) return i;
+  return 6;
+}
+
 }  // namespace
 
 void add_artist_image_routes(ExtRouter& r) {
-  // Every artist, whatever they did (getArtists has the album artists only): id, name,
-  // roles, and coverArt for those with a picture.
-  r.add("GET", "/ext/artists", [](ExtCtx& c) {
-    json items = json::array();
-    auto st = c.db.prepare(
-        "SELECT a.id, a.name, a.sort_name, a.mbz_artist_id, ai.updated_at, "
-        "  (SELECT json_group_array(role) FROM (SELECT DISTINCT p.role AS role FROM participant p "
-        "   WHERE p.artist_id = a.id ORDER BY 1)) "
-        "FROM artist a LEFT JOIN artist_image ai ON ai.artist_id = a.id ORDER BY COALESCE(a.sort_name, a.name), a.id");
-    while (st.step()) {
-      json j = {{"id", st.text(0)},
-                {"name", st.text(1)},
-                {"sortName", st.is_null(2) ? json(nullptr) : json(st.text(2))},
-                {"musicBrainzId", st.is_null(3) ? json(nullptr) : json(st.text(3))},
-                {"roles", json::parse(st.text(5), nullptr, false)}};
-      if (!st.is_null(4)) j["coverArt"] = artist_cover_id(st.text(0), st.int64(4));
-      items.push_back(std::move(j));
+  // Every artist, whatever they did (getArtists has the album artists only).
+  r.add("GET", "/ext/artists", [](ExtCtx& c) { return ok({{"items", artist_rows(c.db, nullptr)}}); });
+
+  // One artist with what is theirs: the albums they are the album artist of, and the
+  // songs that credit them, by what they did. A composer or arranger also gets the songs
+  // of their compositions and arrangements, not only those whose own tags name them.
+  r.add("GET", "/ext/artists/{}", [](ExtCtx& c) {
+    const auto& id = c.args[0];
+    require_artist(c.db, id);
+    const int min = c.min_source();
+    json j = {{"artist", artist_rows(c.db, &id)[0]}};
+
+    std::vector<std::string> album_ids;
+    {
+      auto st = c.db.prepare(
+          "SELECT DISTINCT al.id FROM participant p JOIN album al ON al.id = p.entity_id "
+          "WHERE p.entity_type = 'album' AND p.role = 'albumartist' AND p.artist_id = ? AND al.missing = 0 "
+          "ORDER BY COALESCE(al.release_date, ''), COALESCE(al.sort_name, al.name), al.id");
+      st.bind(1, id);
+      while (st.step()) album_ids.push_back(st.text(0));
     }
-    return ok({{"items", std::move(items)}});
+    j["albums"] = albums(c, album_ids);
+
+    // (role, track) in the order the songs came out. The strongest rows of a song or a
+    // composition for a role are the ones that count (a manual credit replaces the tag's).
+    std::vector<std::pair<std::string, std::vector<std::string>>> by_role;
+    {
+      static const char* strongest =
+          " AND p.source = (SELECT MAX(q.source) FROM participant q WHERE q.entity_type = p.entity_type "
+          "AND q.entity_id = p.entity_id AND q.role = p.role)";
+      static const char* effective =
+          " AND ta.source >= ?2 AND ta.source = (SELECT MAX(x.source) FROM track_arrangement x "
+          "WHERE x.track_id = ta.track_id AND x.source >= ?2)";
+      auto st = c.db.prepare(std::string(
+          "WITH credited(role, track_id) AS ("
+          "  SELECT p.role, p.entity_id FROM participant p "
+          "  WHERE p.entity_type = 'track' AND p.artist_id = ?1") + strongest +
+          "  UNION "
+          "  SELECT 'composer', ta.track_id FROM participant p "
+          "  JOIN arrangement a ON a.composition_id = p.entity_id "
+          "  JOIN track_arrangement ta ON ta.arrangement_id = a.id "
+          "  WHERE p.entity_type = 'composition' AND p.role = 'composer' AND p.artist_id = ?1 AND p.source >= ?2" +
+          strongest + effective +
+          "  UNION "
+          "  SELECT 'arranger', ta.track_id FROM participant p "
+          "  JOIN track_arrangement ta ON ta.arrangement_id = p.entity_id "
+          "  WHERE p.entity_type = 'arrangement' AND p.role = 'arranger' AND p.artist_id = ?1 AND p.source >= ?2" +
+          strongest + effective +
+          ") SELECT c.role, t.id FROM credited c JOIN track t ON t.id = c.track_id AND t.missing = 0 "
+          "JOIN album al ON al.id = t.album_id "
+          "ORDER BY c.role, COALESCE(al.release_date, ''), al.name, COALESCE(t.disc_number, 0), "
+          "COALESCE(t.track_number, 0), t.path");
+      st.bind_all(id, min);
+      while (st.step()) {
+        if (by_role.empty() || by_role.back().first != st.text(0)) by_role.emplace_back(st.text(0), std::vector<std::string>{});
+        by_role.back().second.push_back(st.text(1));
+      }
+    }
+    std::stable_sort(by_role.begin(), by_role.end(),
+                     [](const auto& a, const auto& b) { return role_rank(a.first) < role_rank(b.first); });
+    json credits = json::array();
+    for (const auto& [role, tracks] : by_role) credits.push_back({{"role", role}, {"songs", songs(c, tracks)}});
+    j["credits"] = std::move(credits);
+    return ok(j);
   });
 
   // Every artist that has a picture, for tools that fill in the rest.

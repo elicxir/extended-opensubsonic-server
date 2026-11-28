@@ -355,7 +355,8 @@
 
 | メソッドとパス | 本文 | 説明 |
 | --- | --- | --- |
-| `GET /ext/artists` | | 全アーティストの一覧（`items`、読みの順）：`id`、`name`、`sortName`、`musicBrainzId`、`roles`（`albumartist`・`artist`・`composer` など）、画像があれば `coverArt`。`getArtists` はアルバムアーティストだけなので、作曲者や演奏者はここで探します |
+| `GET /ext/artists` | | 全アーティストの一覧（`items`、読みの順）：`id`、`name`、`sortName`、`musicBrainzId`、`roles`（`albumartist`・`artist`・`composer` など）、`albumCount`（アルバムアーティストになっているアルバムの数）、`songCount`（曲のタグに名前がある曲の数）、画像があれば `coverArt`。`getArtists` はアルバムアーティストだけなので、作曲者や演奏者はここで探します |
+| `GET /ext/artists/{id}` | | アーティスト 1 人とそのアルバムと曲。下記 |
 | `GET /ext/artist-images` | | 画像のあるアーティストの一覧（`items`、読みの順） |
 | `GET /ext/artists/{id}/image` | | 画像の情報。画像がなければ 404 |
 | `PUT /ext/artists/{id}/image`（管理者） | `data`（画像を base64 で）、`sourceUrl?`、`license?`、`credit?` | 画像を置き換える。JPEG・PNG・GIF・WebP、10 MB まで |
@@ -370,6 +371,25 @@
 - `sourceUrl`・`license`・`credit` は表示と再配布のための控えです。サーバーは中身を確かめません。
 - 画像は書き出し（`/ext/export`）に入りません。データベースのバックアップには入ります。
 - `/ext/info` の `features` に `artistImages` があれば使えます。
+
+### `GET /ext/artists/{id}`
+
+```json
+{
+  "artist": { "id": "…", "name": "Kato", "roles": ["artist", "composer"], "albumCount": 0, "songCount": 3, … },
+  "albums": [ { "id": "…", "name": "…", "kind": "physical", … } ],
+  "credits": [
+    { "role": "artist", "songs": [ … ] },
+    { "role": "composer", "songs": [ … ] }
+  ]
+}
+```
+
+- `artist`：一覧（`GET /ext/artists`）と同じ形。
+- `albums`：アルバムアーティストになっているアルバム（発売日の順、仮想アルバムも含みます）。アルバムを持たないアーティスト（作曲者、ゲスト参加など）では空の配列。
+- `credits`：そのアーティストが関わった曲を、役割ごとにまとめたもの。役割は `artist`・`composer`・`lyricist`・`arranger`・`conductor`・`performer` の順で、曲のあるものだけ。同じ曲が複数の役割に出ることがあります。曲は発売日、アルバム、曲順の順。
+- `composer` には、曲のタグに名前がある曲に加えて、そのアーティストが作曲者になっている楽曲の曲も入ります。`arranger` も同じく、編曲者になっている編曲の曲が入ります。そのため `songCount` より多くなることがあります。`includeEstimated=false` を付けると、推定の楽曲・編曲による分を除きます。
+- `/ext/info` の `features` に `artistDetail` があれば使えます。
 
 ## WebSocket
 

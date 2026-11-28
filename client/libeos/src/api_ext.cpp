@@ -161,6 +161,16 @@ SongVersions Api::song_versions(const std::string& song_id) {
   });
 }
 
+std::vector<ArtistInfo> Api::ext_artists() {
+  auto j = impl_->ext_get("/ext/artists");
+  return parsed("/ext/artists", [&] { return parse::list(j, "items", parse::artist_info); });
+}
+
+ArtistDetail Api::ext_artist(const std::string& id) {
+  auto j = impl_->ext_get("/ext/artists/" + seg(id));
+  return parsed("/ext/artists/{id}", [&] { return parse::artist_detail(j); });
+}
+
 SongDetail Api::song_detail(const std::string& song_id) {
   auto j = impl_->ext_get("/ext/songs/" + seg(song_id) + "/detail");
   return parsed("/ext/songs/{id}/detail", [&] { return parse::song_detail(j); });

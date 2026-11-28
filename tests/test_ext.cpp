@@ -785,6 +785,70 @@ TEST_F(ExtTest, GraphPeopleAndAlbumsOnRequest) {
   EXPECT_EQ((*first)["expanded"], false);
 }
 
+TEST_F(ExtTest, ArtistWithAlbumsAndSongs) {
+  auto id_of = [&](const char* name) {
+    return s->conn->scalar_text("SELECT id FROM artist WHERE name = ?", std::string(name)).value_or("");
+  };
+  auto credit = [](const json& d, const char* role) -> json {
+    for (const auto& c : d["credits"])
+      if (c["role"] == role) return c["songs"];
+    return json::array();
+  };
+
+  // Kato: the artist of the album "Other" and the composer of "Battle" on another album.
+  auto kato = s->get("/ext/artists/" + id_of("Kato")).body;
+  EXPECT_EQ(kato["artist"]["name"], "Kato");
+  EXPECT_EQ(kato["artist"]["songCount"], 3);
+  EXPECT_EQ(titles_of(credit(kato, "artist")), (std::set<std::string>{"Field", "Field (Arrange)"}));
+  EXPECT_EQ(titles_of(credit(kato, "composer")), (std::set<std::string>{"Battle", "Field", "Field (Arrange)"}));
+  EXPECT_EQ(kato["credits"][0]["role"], "artist");  // roles in a fixed order
+  EXPECT_EQ(kato["credits"][1]["role"], "composer");
+
+  // Sato composed songs but has no album: the albums are empty, the songs are there.
+  auto sato = s->get("/ext/artists/" + id_of("Sato")).body;
+  EXPECT_TRUE(sato["albums"].empty());
+  EXPECT_EQ(sato["artist"]["albumCount"], 0);
+  EXPECT_EQ(titles_of(credit(sato, "composer")), (std::set<std::string>{"Main Theme", "Main Theme (Piano Ver.)"}));
+  // Suzuki arranged the piano version.
+  EXPECT_EQ(titles_of(credit(s->get("/ext/artists/" + id_of("Suzuki")).body, "arranger")),
+            (std::set<std::string>{"Main Theme (Piano Ver.)"}));
+
+  // An album artist has the album.
+  auto various = s->get("/ext/artists/" + id_of("Various")).body;
+  ASSERT_FALSE(various["albums"].empty());
+  EXPECT_EQ(various["albums"][0]["name"], "Collection Box");
+  EXPECT_GE(various["artist"]["albumCount"].get<int>(), 1);
+
+  // The list carries the counts too, so a client can show artists that have no album.
+  bool found = false;
+  const auto everyone = s->get("/ext/artists").body["items"];
+  for (const auto& a : everyone)
+    if (a["name"] == "Sato") {
+      found = true;
+      EXPECT_EQ(a["albumCount"], 0);
+      EXPECT_EQ(a["songCount"], 2);
+    }
+  EXPECT_TRUE(found);
+
+  // By the composition and the arrangement alone: the song's own tags do not name them.
+  auto comp = s->call("POST", "/ext/compositions", json{{"name", "Field Theme"}, {"composers", {"Tanaka"}}});
+  ASSERT_EQ(comp.status, 201);
+  auto arr = s->call("POST", "/ext/compositions/" + comp.body["id"].get<std::string>() + "/arrangements",
+                     json{{"name", "Arrange Ver."}, {"arrangers", {"Ito"}}});
+  ASSERT_EQ(arr.status, 201);
+  ASSERT_EQ(s->call("PUT", "/ext/songs/" + s->track("Other/02.flac") + "/arrangement",
+                    json{{"arrangementId", arr.body["id"]}}).status, 200);
+  auto tanaka = s->get("/ext/artists/" + id_of("Tanaka")).body;
+  EXPECT_EQ(tanaka["artist"]["songCount"], 0);  // no tag names Tanaka
+  EXPECT_EQ(titles_of(credit(tanaka, "composer")), (std::set<std::string>{"Field (Arrange)"}));
+  EXPECT_EQ(titles_of(credit(s->get("/ext/artists/" + id_of("Ito")).body, "arranger")),
+            (std::set<std::string>{"Field (Arrange)"}));
+
+  EXPECT_EQ(s->get("/ext/artists/nope").status, 404);
+  auto features = s->get("/ext/info").body["features"];
+  EXPECT_NE(std::find(features.begin(), features.end(), "artistDetail"), features.end());
+}
+
 TEST_F(ExtTest, ArtistImages) {
   const std::string artist = s->conn->scalar_text("SELECT id FROM artist WHERE name = 'Kato'").value_or("");
   ASSERT_FALSE(artist.empty());

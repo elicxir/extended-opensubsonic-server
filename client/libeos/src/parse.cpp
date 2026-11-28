@@ -293,6 +293,29 @@ Graph graph(const json& j) {
   return g;
 }
 
+ArtistInfo artist_info(const json& j) {
+  ArtistInfo a;
+  a.id = get<std::string>(j, "id");
+  a.name = get<std::string>(j, "name");
+  a.sort_name = opt<std::string>(j, "sortName");
+  a.music_brainz_id = opt<std::string>(j, "musicBrainzId");
+  a.roles = get<std::vector<std::string>>(j, "roles");
+  a.album_count = get<int>(j, "albumCount");
+  a.song_count = get<int>(j, "songCount");
+  a.cover_art = get<std::string>(j, "coverArt");
+  return a;
+}
+
+ArtistDetail artist_detail(const json& j) {
+  ArtistDetail d;
+  d.artist = artist_info(object(j, "artist"));
+  d.albums = list(j, "albums", album);
+  d.credits = list(j, "credits", [](const json& c) {
+    return ArtistCredit{get<std::string>(c, "role"), list(c, "songs", song)};
+  });
+  return d;
+}
+
 LinkInfo link_info(const json& j) {
   LinkInfo l;
   l.provenance = get<std::string>(j, "provenance");
