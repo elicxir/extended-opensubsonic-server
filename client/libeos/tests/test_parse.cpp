@@ -246,6 +246,26 @@ TEST(Parse, SongDetail) {
   EXPECT_TRUE(bare.tags.empty());
 }
 
+TEST(Parse, ArtistDetail) {
+  auto d = parse::artist_detail(json::parse(R"j({
+    "artist": {"id": "p1", "name": "Kato", "sortName": null, "musicBrainzId": null,
+               "roles": ["artist", "composer"], "albumCount": 0, "songCount": 3, "coverArt": "ar-p1_5"},
+    "albums": [],
+    "credits": [{"role": "artist", "songs": [{"id": "s1", "title": "Field"}]},
+                {"role": "composer", "songs": [{"id": "s1", "title": "Field"}, {"id": "s2", "title": "Battle"}]}]
+  })j"));
+  EXPECT_EQ(d.artist.name, "Kato");
+  EXPECT_FALSE(d.artist.sort_name);
+  EXPECT_EQ(d.artist.roles.size(), 2u);
+  EXPECT_EQ(d.artist.album_count, 0);
+  EXPECT_EQ(d.artist.song_count, 3);
+  EXPECT_EQ(d.artist.cover_art, "ar-p1_5");
+  EXPECT_TRUE(d.albums.empty());
+  ASSERT_EQ(d.credits.size(), 2u);
+  EXPECT_EQ(d.credits[1].role, "composer");
+  EXPECT_EQ(d.credits[1].songs[1].title, "Battle");
+}
+
 TEST(Parse, WrongTypeThrows) {
   EXPECT_THROW(parse::song(json::parse(R"({"id": 5})")), json::exception);
 }

@@ -178,6 +178,10 @@ class Api {
   Page<Composition> compositions(const std::string& query = {}, Paging paging = {});
   CompositionDetail composition(const std::string& id);
   Song ext_song(const std::string& id);
+  // Every artist, composers and guests included (Api::artists() has the album artists only).
+  std::vector<ArtistInfo> ext_artists();
+  // One artist with their albums and the songs that credit them, by role.
+  ArtistDetail ext_artist(const std::string& id);
   SongVersions song_versions(const std::string& song_id);
   // The song with the names of what it is linked to, its file and its tags.
   SongDetail song_detail(const std::string& song_id);
