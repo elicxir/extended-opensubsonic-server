@@ -75,6 +75,14 @@ docker compose run --rm tools mb-match --album "Original Soundtrack" --dry-run
 
 アルバムごとに MusicBrainz のリリースを探し、ディスクと曲の位置（長さで確かめます）で録音と組にし、録音が演奏している作品と、作品どうしの「編曲」の関係から、楽曲と編曲の候補を作ります。
 
+リリースは次の順に探し、曲の大半が同じ位置・同じ長さで組めたものだけを使います（題名と曲数が同じだけの別のアルバムを避けるためです）。
+
+1. 題名（曲数が同じで、題名が近いもの）。
+2. ファイルのタグ：`MUSICBRAINZ_ALBUMID` があればそのリリース、`CATALOGNUMBER` があれば品番（`UPCH-1411~4` のような範囲は先頭の番号）。題名が別の言語で登録されていても見つかります。
+3. アルバムアーティストと、ディスクごとの曲数。アーティストは名前で探し、なければ別名（「ウラディミール・ホロヴィッツ」→ Vladimir Horowitz）からも探します。邦題と原題が違うアルバムのためです。
+
+ディスク番号が MusicBrainz と合わないとき（1 枚だけのアルバムにディスク 2 と書いてある場合など）は、ディスクの数が同じなら順番どおりに組みます。
+
 - `--aliases`：作品に結びつかなかった曲を、曲名で MusicBrainz の作品名と別名から探します。作曲者のタグが作品の作曲者と一致するものだけを使います。「Bloody Tears」と「血の涙」のように、別名として登録された別の言語の曲名がつながります。
 - `--titles`：作品の親（`parts`）を作品（`COLLECTION_WORK` に当たるもの）にする候補も作ります。
 - 候補の出所（`origin`）：録音と作品・編曲・親の関係から作るもの（`musicbrainz_work`・`musicbrainz_arrangement`・`musicbrainz_parts`）は `external`、別名で探したもの（`musicbrainz_alias`）は `name` です。MusicBrainz が「この録音はこの作品」と書いているのは前者だけだからです。`originRef` は作品の URL です。
