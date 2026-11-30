@@ -187,6 +187,7 @@ json songs(ExtCtx& c, const std::vector<std::string>& ids) {
       while (st.step()) composition_songs[st.text(0)] = st.int64(1);
     }
   }
+  const auto mains = main_albums(c.db, js, min);
   for (const auto& n : nodes) {
     auto j = to_json_value(n);
     const auto& e = extra[j["id"].get<std::string>()];
@@ -197,6 +198,7 @@ json songs(ExtCtx& c, const std::vector<std::string>& ids) {
     j["variationCount"] = found == composition_songs.end() ? 0 : std::max<int64_t>(0, found->second - 1);
     j["titleIds"] = e.titles;
     j["virtualAlbumIds"] = e.virtual_albums;
+    if (auto main = mains.find(j["id"].get<std::string>()); main != mains.end()) j["mainAlbumId"] = main->second.id;
     j["performanceKind"] = e.performance_kind ? json(*e.performance_kind) : json(nullptr);
     j["recordedDate"] = e.recorded_date ? json(*e.recorded_date) : json(nullptr);
     out.push_back(std::move(j));

@@ -58,6 +58,18 @@ TEST(Parse, SongExtFieldsAndNulls) {
   EXPECT_EQ(s.recorded_date, "2020-01-02");
   EXPECT_FALSE(s.track);
   EXPECT_FALSE(s.replay_gain);
+  EXPECT_FALSE(s.main_album_id);  // sent only when chosen
+}
+
+TEST(Parse, SongMainAlbum) {
+  auto j = json::parse(R"({
+    "id": "s1", "title": "T", "albumId": "p1", "coverArt": "al-v1_1700000000",
+    "virtualAlbumIds": ["v1", "v2"], "mainAlbumId": "v1"
+  })");
+  Song s = parse::song(j);
+  EXPECT_EQ(s.main_album_id, "v1");
+  EXPECT_EQ(s.album_id, "p1");
+  EXPECT_EQ(s.cover_art, "al-v1_1700000000");
 }
 
 TEST(Parse, AlbumWithSongsAndDates) {

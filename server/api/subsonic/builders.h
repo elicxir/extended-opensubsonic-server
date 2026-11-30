@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "api/node.h"
@@ -20,6 +21,21 @@ std::string visible_album_sql(bool show_virtual, const std::string& alias = "al"
 std::string album_cover_id(const std::string& album_id, int64_t updated_ms);
 std::string track_cover_id(const std::string& track_id, int64_t updated_ms);
 std::string artist_cover_id(const std::string& artist_id, int64_t updated_ms);
+
+// The album chosen to stand for a song (PUT /ext/songs/{id}/main-album), kept as the
+// track's field_override "main_album". It is shared by the whole library.
+struct MainAlbum {
+  std::string id;
+  int64_t updated_ms = 0;  // the album's updated_at, for its cover id
+};
+// The main albums of the tracks in `track_ids` (json_ids text), by track id. A choice
+// counts only while the album is still there and the song is on it: its physical album,
+// or a virtual album it is linked to (links from `min_source` up, exclusions applied).
+std::unordered_map<std::string, MainAlbum> main_albums(db::Connection& db, const std::string& track_ids,
+                                                       int min_source = 1);
+// Whether the song is on the album (as above): the albums a main album may be.
+bool song_on_album(db::Connection& db, const std::string& track_id, const std::string& album_id,
+                   int min_source = 1);
 
 // Loads Child / AlbumID3 / ArtistID3 elements for a list of ids, keeping the order
 // (and duplicates) of `ids`. Ids that do not exist are skipped. Missing tracks and

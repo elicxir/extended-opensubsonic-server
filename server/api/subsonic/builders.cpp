@@ -99,6 +99,41 @@ std::string track_cover_id(const std::string& track_id, int64_t updated_ms) {
   return std::format("mf-{}_{}", track_id, updated_ms / 1000);
 }
 
+namespace {
+
+// Albums `al` the track `t` is on: its physical album, or a virtual album it is linked
+// to from source ?2 up and not excluded by hand.
+constexpr const char* kSongOnAlbumSql =
+    "al.missing = 0 AND (al.id = t.album_id OR ("
+    "  EXISTS (SELECT 1 FROM album_track at WHERE at.track_id = t.id AND at.album_id = al.id "
+    "    AND at.excluded = 0 AND at.source >= ?2) "
+    "  AND NOT EXISTS (SELECT 1 FROM album_track x WHERE x.track_id = t.id AND x.album_id = al.id "
+    "    AND x.excluded = 1)))";
+
+}  // namespace
+
+std::unordered_map<std::string, MainAlbum> main_albums(db::Connection& db, const std::string& track_ids,
+                                                       int min_source) {
+  std::unordered_map<std::string, MainAlbum> out;
+  auto st = db.prepare(std::string(
+                           "SELECT t.id, al.id, al.updated_at FROM field_override o "
+                           "JOIN track t ON t.id = o.entity_id JOIN album al ON al.id = o.value "
+                           "WHERE o.entity_type = 'track' AND o.field = 'main_album' "
+                           "AND o.entity_id IN (SELECT value FROM json_each(?1)) AND ") +
+                       kSongOnAlbumSql);
+  st.bind_all(track_ids, min_source);
+  while (st.step()) out[st.text(0)] = {st.text(1), st.int64(2)};
+  return out;
+}
+
+bool song_on_album(db::Connection& db, const std::string& track_id, const std::string& album_id, int min_source) {
+  return db
+      .scalar_int(std::string("SELECT 1 FROM track t JOIN album al ON al.id = ?3 WHERE t.id = ?1 AND ") +
+                      kSongOnAlbumSql,
+                  track_id, min_source, album_id)
+      .has_value();
+}
+
 std::vector<Node> Loader::songs(const std::vector<std::string>& ids, const std::string& elem) {
   std::vector<Node> out;
   if (ids.empty()) return out;
@@ -113,6 +148,8 @@ std::vector<Node> Loader::songs(const std::vector<std::string>& ids, const std::
     while (st.step()) album_ids.push_back(st.text(0));
   }
   auto album_people = load_people(db_, "album", json_ids(album_ids));
+  // A song with a main album shows that album's cover.
+  const auto mains = main_albums(db_, js);
 
   auto st = db_.prepare(
       "SELECT t.id, t.title, t.album_id, al.name, t.display_artist, t.track_number, t.disc_number, "
@@ -135,8 +172,11 @@ std::vector<Node> Loader::songs(const std::vector<std::string>& ids, const std::
     if (!st.is_null(7)) n.set("year", st.int64(7));
     const auto& g = genres[id];
     if (!g.empty()) n.set("genre", g.front());
-    n.set("coverArt", st.int64(22) ? track_cover_id(id, st.int64(15))
-                                   : album_cover_id(album_id, st.int64(23)));
+    if (auto main = mains.find(id); main != mains.end())
+      n.set("coverArt", album_cover_id(main->second.id, main->second.updated_ms));
+    else
+      n.set("coverArt", st.int64(22) ? track_cover_id(id, st.int64(15))
+                                     : album_cover_id(album_id, st.int64(23)));
     n.set("size", st.int64(8)).set("contentType", st.text(9)).set("suffix", st.text(10));
     n.set("duration", (st.int64(11) + 500) / 1000);
     if (!st.is_null(12)) n.set("bitRate", st.int64(12));

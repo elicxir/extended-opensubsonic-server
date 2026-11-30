@@ -35,6 +35,7 @@
   | `variationCount` | 同じ楽曲の、この曲以外の曲の数（編曲違いと演奏違い。関係でつながった曲は数えません）。楽曲が決まっていない曲は 0 |
   | `titleIds` | 曲が属する作品 |
   | `virtualAlbumIds` | 曲が入っている仮想アルバム |
+  | `mainAlbumId` | 曲を代表するアルバム（[メインアルバム](#メインアルバム)）。選ばれているときだけ付きます |
   | `performanceKind`、`recordedDate` | 演奏の種類（`live`・`studio`）と収録日 |
 
 - アルバムは `AlbumID3` の形に `kind`（`physical`・`virtual`）と `provenance` を足して返します。
@@ -107,7 +108,7 @@
 }
 ```
 
-- `album`：曲の物理アルバム。
+- `album`：曲の物理アルバム。`album` と `virtualAlbums` の各アルバムが、[メインアルバム](#メインアルバム)に選べるアルバムです。選ばれていれば `song.mainAlbumId` に入っています。
 - `composition`、`arrangement`、`arrangementLink`：曲が入っている編曲と、その楽曲。楽曲が決まっていない曲では 3 つとも `null`。
 - `arrangementLink`、`titles[].link`、`virtualAlbums[].link`：その紐付けの出どころ。`provenance` は必ずあり、推定のときは `confidence`（候補の確信度）と `rule`、分かっていれば `origin` と `originRef` が付きます（`/ext/graph` の辺と同じ項目）。`arrangement.provenance` は編曲そのものの出どころで、この曲との紐付けの出どころとは別です。
 - `titles`：曲が属する作品（読みの順）。`virtualAlbums`：曲を含む仮想アルバム（読みの順）と、その中でのディスク番号と曲番号（決まっていなければ `null`）。どちらも、なければ空の配列。
@@ -219,6 +220,20 @@
 | `DELETE /ext/albums/{id}` | | 手作業の仮想アルバムだけ。物理アルバムとタグ由来の仮想アルバムは 409 |
 | `PATCH /ext/albums/{id}/tracks` | `add?`（曲 ID か `{"id", "disc", "track"}`）、`remove?` | 仮想アルバムだけ（物理は 409） |
 | `PATCH /ext/songs/{id}` | `title?`、`sortTitle?`、`subtitle?` | 上書き。`null` でタグの値に戻します。検索にもすぐ反映されます |
+| `PUT /ext/songs/{id}/main-album` | `albumId` | 曲のメインアルバムを選びます（下記）。曲が入っていないアルバムは 409 `conflict`、ないアルバムは 404。曲を返します |
+| `DELETE /ext/songs/{id}/main-album` | | 選択を消します。曲を返します |
+
+### メインアルバム
+
+曲を代表するアルバムです。コレクション系のサントラの曲は、物理アルバム（ボックス）と作品ごとの仮想アルバムの両方に入っていることがあり、どれをその曲の「アルバム」として見せるかを選べます。
+
+- 選べるのは、曲の物理アルバムか、曲が入っている仮想アルバム（`virtualAlbumIds`）です。
+- ライブラリで 1 つだけ持ち、全員・全端末で同じです（仮想アルバムと同じくライブラリの情報なので、変えられるのは管理者だけ）。
+- 選ばれていると、曲の `mainAlbumId` にそのアルバムの ID が入り、`coverArt` がそのアルバムのジャケット（`al-<アルバムID>_<更新時刻>`）になります。`/rest` の曲の `coverArt` も同じです。`albumId` と `album` は物理アルバムのままです。
+- 選ばれていなければ `mainAlbumId` は付かず、`coverArt` は今までどおりです。クライアントは自分の既定（たとえば `virtualAlbumIds` の先頭）を使ってかまいません。
+- 曲がそのアルバムから外れる（仮想アルバムから除く、アルバムが消える）と、選択は効かなくなり `mainAlbumId` も付きません。曲がアルバムに戻れば、選択も戻ります。`includeEstimated=false` では、推定の紐付けでしか入っていない仮想アルバムの選択も付きません。
+- 書き出しと読み込み（`/ext/export`・`/ext/import`）では、上書き（`overrides`、`field: "main_album"`）として運ばれます。
+- `/ext/info` の `features` に `mainAlbum` があれば使えます。
 
 ### 好きなバージョン（一般ユーザーも可）
 

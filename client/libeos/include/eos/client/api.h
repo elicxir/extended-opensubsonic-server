@@ -189,6 +189,12 @@ class Api {
   // Related songs as a graph around q.seed (GET /ext/graph). An unknown seed throws not_found.
   Graph graph(const GraphQuery& q);
 
+  // ---- /ext: main album of a song (shared by the library; administrators only) ----
+  // album_id is the song's physical album or one of its virtual albums (else conflict).
+  // Both return the song as it is now.
+  Song set_main_album(const std::string& song_id, const std::string& album_id);
+  Song clear_main_album(const std::string& song_id);
+
   // ---- /ext: preferred version of a composition (per user) ----
   std::vector<Preferred> preferred();
   void set_preferred(const std::string& composition_id, const std::string& song_id);
