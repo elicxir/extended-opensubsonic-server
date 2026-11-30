@@ -6,7 +6,8 @@ by the catalogue number in the files' tags, then by the album artist and the num
 tracks on each disc, since a release is often filed under its title in another
 language), pair tracks with its
 recordings (by disc/track position, checked by duration), read the works the
-recordings perform and the work-to-work "arrangement" relationships, and propose to
+recordings perform and the work-to-work "arrangement" and "other version" relationships
+(the same piece entered once per edition of a game, say), and propose to
 eos (POST /ext/suggestions) that tracks performing related works belong to one
 composition: the original work's tracks to its original arrangement, the arranged
 works' tracks to arrangements named after those works. Optionally the parent work
@@ -407,7 +408,9 @@ def main():
             track_work[s["id"]] = w["id"]
             track_label[s["id"]] = f'{s["title"]} ({album["name"]})'
             info = work_info.setdefault(w["id"], {"title": w["title"], "composers": [], "arrangers": [],
-                                                  "originals": set(), "arrangements": set(), "parent": None})
+                                                  "originals": set(), "arrangements": set(), "parent": None,
+                                                  "note": "", "version_of": set()})
+            info["note"] = w.get("disambiguation") or info["note"]
             info["composers"] = people(w, "composer") or info["composers"]
             info["arrangers"] = people(w, "arranger") or info["arrangers"]
             for r in w.get("relations", []):
@@ -415,15 +418,18 @@ def main():
                 if not other:
                     continue
                 work_info.setdefault(other["id"], {"title": other["title"], "composers": [], "arrangers": [],
-                                                   "originals": set(), "arrangements": set(), "parent": None})
-                if r.get("type") == "arrangement":
-                    # backward: this work is an arrangement of `other`; forward: `other` arranges this one
-                    if r.get("direction") == "backward":
-                        info["originals"].add(other["id"])
-                        work_info[other["id"]]["arrangements"].add(w["id"])
-                    else:
-                        info["arrangements"].add(other["id"])
-                        work_info[other["id"]]["originals"].add(w["id"])
+                                                   "originals": set(), "arrangements": set(), "parent": None,
+                                                   "note": other.get("disambiguation") or "", "version_of": set()})
+                if r.get("type") in ("arrangement", "other version"):
+                    # backward: this work is an arrangement (or a later version) of `other`;
+                    # forward: `other` arranges this one (or is a later version of it).
+                    # A version is the same piece as its first version (the NES edition of a
+                    # Famicom game's music): it goes into that composition like an arrangement.
+                    later, first = (w["id"], other["id"]) if r.get("direction") == "backward" else (other["id"], w["id"])
+                    work_info[later]["originals"].add(first)
+                    work_info[first]["arrangements"].add(later)
+                    if r["type"] == "other version":
+                        work_info[later]["version_of"].add(first)
                 elif r.get("type") == "parts" and r.get("direction") == "backward":
                     info["parent"] = (other["id"], other["title"])
         stats["tracks_with_work"] += with_work
@@ -431,7 +437,8 @@ def main():
               + f", {len(pairs)}/{len(songs)} tracks paired, "
               f"{with_work} with a work" + (f", {mismatched} length mismatches" if mismatched else ""))
 
-    # Group works connected by "arrangement" into one composition, rooted at the original.
+    # Group works connected by "arrangement" or "other version" into one composition,
+    # rooted at the original.
     parent = {}
 
     def find(x):
@@ -481,11 +488,15 @@ def main():
             group = [t for t in tracks if track_work[t] == w]
             proposal = {"action": "link_arrangement", "composition": composition, "tracks": group}
             if w != root:
-                proposal["arrangement"] = {"name": work_info[w]["title"]}
+                # A version often has the original's very title: its note tells them apart.
+                name = work_info[w]["title"]
+                if work_info[w]["version_of"] and work_info[w]["note"]:
+                    name = f'{name} ({work_info[w]["note"]})'
+                proposal["arrangement"] = {"name": name}
                 if work_info[w]["arrangers"]:
                     proposal["arrangement"]["arrangers"] = work_info[w]["arrangers"]
             proposals.append({
-                "rule": "musicbrainz_arrangement" if len(works_with_tracks) > 1 else "musicbrainz_work",
+                "rule": "musicbrainz_arrangement" if len(works_with_tracks) > 1 or w != root else "musicbrainz_work",
                 # MusicBrainz itself says these recordings are of this work.
                 "origin": "external",
                 "originRef": f"https://musicbrainz.org/work/{w}",
@@ -493,7 +504,8 @@ def main():
                 "score": 0.95,
                 "evidence": {"source": "MusicBrainz", "works": [f"https://musicbrainz.org/work/{x}" for x in sorted(members)],
                              "reason": "recordings paired by disc/track position and length; works linked by "
-                                       "MusicBrainz 'arrangement' relationships" if len(works_with_tracks) > 1
+                                       "MusicBrainz 'arrangement' or 'other version' relationships"
+                             if len(works_with_tracks) > 1 or w != root
                              else "recordings of the same MusicBrainz work"},
                 "proposal": proposal,
             })
