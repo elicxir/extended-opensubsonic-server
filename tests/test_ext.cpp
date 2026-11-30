@@ -1232,3 +1232,71 @@ TEST_F(ExtTest, VirtualAlbumCoverAndArtists) {
   auto physical = s->conn->scalar_text("SELECT album_id FROM track WHERE id = ?", f1);
   EXPECT_EQ(s->call("PATCH", "/ext/albums/" + *physical, json{{"albumArtists", {"Kato"}}}).status, 409);
 }
+
+TEST_F(ExtTest, MainAlbum) {
+  const auto f2 = s->track("Box/02.flac");  // on "Collection Box" and the virtual "Game X Soundtrack"
+  const auto box = s->album("Collection Box"), game = s->album("Game X Soundtrack"), other = s->album("Other");
+  const std::string path = "/ext/songs/" + f2 + "/main-album";
+  auto main_of = [&](const json& songs) {
+    for (const auto& x : songs)
+      if (x["id"] == f2) return x.value("mainAlbumId", std::string("(none)"));
+    return std::string("(missing)");
+  };
+  auto features = s->get("/ext/info").body["features"];
+  EXPECT_NE(std::find(features.begin(), features.end(), "mainAlbum"), features.end());
+  const auto before = s->get("/ext/songs/" + f2).body;
+  EXPECT_FALSE(before.contains("mainAlbumId"));  // only when chosen
+
+  // A virtual album: the song keeps its physical albumId and shows the chosen album's cover.
+  auto set = s->call("PUT", path, json{{"albumId", game}});
+  ASSERT_EQ(set.status, 200);
+  EXPECT_EQ(set.body["mainAlbumId"], game);
+  EXPECT_EQ(set.body["albumId"], box);
+  EXPECT_TRUE(set.body["coverArt"].get<std::string>().starts_with("al-" + game + "_")) << set.body["coverArt"];
+  // Every song object carries it, and the detail still lists the albums to choose from.
+  auto detail = s->get("/ext/songs/" + f2 + "/detail").body;
+  EXPECT_EQ(detail["song"]["mainAlbumId"], game);
+  EXPECT_EQ(detail["album"]["id"], box);
+  ASSERT_EQ(detail["virtualAlbums"].size(), 1u);
+  EXPECT_EQ(detail["virtualAlbums"][0]["album"]["id"], game);
+  EXPECT_EQ(main_of(s->get("/ext/albums/" + box).body["song"]), game);
+  EXPECT_EQ(main_of(s->get("/ext/albums/" + game).body["song"]), game);
+  // The library shares it: another user sees it too, but cannot change it.
+  EXPECT_EQ(s->get("/ext/songs/" + f2, &s->user_key).body["mainAlbumId"], game);
+  EXPECT_EQ(s->call("PUT", path, json{{"albumId", box}}, &s->user_key).status, 403);
+  EXPECT_EQ(s->call("DELETE", path, nullptr, &s->user_key).status, 403);
+
+  // The physical album is a choice too; an album the song is not on is not.
+  EXPECT_EQ(s->call("PUT", path, json{{"albumId", box}}).body["mainAlbumId"], box);
+  auto refused = s->call("PUT", path, json{{"albumId", other}});
+  EXPECT_EQ(refused.status, 409);
+  EXPECT_EQ(refused.body["error"]["code"], "conflict");
+  EXPECT_EQ(s->call("PUT", path, json{{"albumId", "nope"}}).status, 404);
+  EXPECT_EQ(s->call("PUT", path, json::object()).status, 400);
+  EXPECT_EQ(s->call("PUT", "/ext/songs/nope/main-album", json{{"albumId", box}}).status, 404);
+  EXPECT_EQ(s->get("/ext/songs/" + f2).body["mainAlbumId"], box);
+
+  // A choice counts only while the song is on that album, and comes back with the link.
+  ASSERT_EQ(s->call("PUT", path, json{{"albumId", game}}).status, 200);
+  ASSERT_EQ(s->call("PATCH", "/ext/albums/" + game + "/tracks", json{{"remove", {f2}}}).status, 200);
+  auto left = s->get("/ext/songs/" + f2).body;
+  EXPECT_FALSE(left.contains("mainAlbumId"));
+  EXPECT_EQ(left["coverArt"], before["coverArt"]);
+  ASSERT_EQ(s->call("PATCH", "/ext/albums/" + game + "/tracks", json{{"add", {f2}}}).status, 200);
+  EXPECT_EQ(s->get("/ext/songs/" + f2).body["mainAlbumId"], game);
+
+  // An export carries it to another database, with the album found there.
+  auto exported = s->get("/ext/export").body;
+  Server fresh(dir.path() / "data2", music);
+  ASSERT_EQ(fresh.call("POST", "/ext/import", exported).status, 200);
+  EXPECT_EQ(fresh.get("/ext/songs/" + fresh.track("Box/02.flac")).body["mainAlbumId"],
+            fresh.album("Game X Soundtrack"));
+
+  // Clearing goes back to no choice.
+  auto cleared = s->call("DELETE", path);
+  ASSERT_EQ(cleared.status, 200);
+  EXPECT_FALSE(cleared.body.contains("mainAlbumId"));
+  EXPECT_EQ(cleared.body["coverArt"], before["coverArt"]);
+  EXPECT_EQ(s->conn->scalar_int("SELECT COUNT(*) FROM field_override WHERE entity_type = 'track' AND entity_id = ?", f2),
+            0);
+}

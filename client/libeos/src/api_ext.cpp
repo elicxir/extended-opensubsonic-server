@@ -234,6 +234,17 @@ std::vector<Preferred> Api::preferred() {
   });
 }
 
+Song Api::set_main_album(const std::string& song_id, const std::string& album_id) {
+  const json body = {{"albumId", album_id}};
+  auto j = impl_->ext("PUT", "/ext/songs/" + seg(song_id) + "/main-album", {}, &body);
+  return parsed("/ext/songs/{id}/main-album", [&] { return parse::song(j); });
+}
+
+Song Api::clear_main_album(const std::string& song_id) {
+  auto j = impl_->ext("DELETE", "/ext/songs/" + seg(song_id) + "/main-album");
+  return parsed("/ext/songs/{id}/main-album", [&] { return parse::song(j); });
+}
+
 void Api::set_preferred(const std::string& composition_id, const std::string& song_id) {
   const json body = {{"songId", song_id}};
   impl_->ext("PUT", "/ext/compositions/" + seg(composition_id) + "/preferred", {}, &body);

@@ -307,6 +307,58 @@ TEST_F(Live, ExtFoldersAlbumsTitles) {
   }
 }
 
+TEST_F(Live, MainAlbum) {
+  auto opening = api.ext_song(find_song("Opening").id);  // on Album A and the virtual "Best Of"
+  auto other = find_song("メインテーマ (Piano)");  // on Album B only
+  ASSERT_EQ(opening.virtual_album_ids.size(), 1u);
+  const auto best = opening.virtual_album_ids[0];
+  EXPECT_FALSE(api.ext_song(opening.id).main_album_id);
+
+  // A virtual album: the song now shows its cover, in /ext and /rest alike.
+  auto set = api.set_main_album(opening.id, best);
+  EXPECT_EQ(set.main_album_id, best);
+  EXPECT_EQ(set.album_id, opening.album_id);  // still the physical album
+  EXPECT_TRUE(set.cover_art.starts_with("al-" + best + "_")) << set.cover_art;
+  EXPECT_EQ(api.ext_song(opening.id).main_album_id, best);
+  EXPECT_EQ(api.song(opening.id).cover_art, set.cover_art);
+  EXPECT_FALSE(api.song(opening.id).main_album_id);  // /rest has no /ext fields
+  EXPECT_FALSE(api.cover_art(set.cover_art).data.empty());
+  EXPECT_EQ(api.song_detail(opening.id).song.main_album_id, best);
+
+  // Its own physical album is allowed too; an album the song is not on is not.
+  EXPECT_EQ(api.set_main_album(opening.id, opening.album_id).main_album_id, opening.album_id);
+  try {
+    api.set_main_album(opening.id, other.album_id);
+    FAIL();
+  } catch (const Error& e) {
+    EXPECT_EQ(e.http_status(), 409);
+    EXPECT_EQ(e.ext_code(), "conflict");
+  }
+  try {
+    api.set_main_album(opening.id, "no-such-album");
+    FAIL();
+  } catch (const Error& e) {
+    EXPECT_TRUE(e.not_found()) << e.what();
+  }
+
+  // Shared by the library, so only administrators change it.
+  auto login = Api::login(server, env("EOS_TEST_USER2"), env("EOS_TEST_PASSWORD2"), "bob-main-album");
+  Options o = server;
+  o.api_key = login.key;
+  Api bob(o);
+  EXPECT_EQ(bob.ext_song(opening.id).main_album_id, opening.album_id);
+  try {
+    bob.clear_main_album(opening.id);
+    FAIL();
+  } catch (const Error& e) {
+    EXPECT_TRUE(e.forbidden());
+  }
+
+  auto cleared = api.clear_main_album(opening.id);
+  EXPECT_FALSE(cleared.main_album_id);
+  EXPECT_EQ(cleared.cover_art, opening.cover_art);
+}
+
 TEST_F(Live, ExtCompositionsVersionsSearchPreferred) {
   auto comps = api.compositions("main");
   ASSERT_EQ(comps.items.size(), 1u);

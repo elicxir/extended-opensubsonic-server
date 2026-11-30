@@ -113,6 +113,8 @@ njson export_all(db::Connection& db) {
       });
   out["overrides"] = rows("SELECT entity_type, entity_id, field, value FROM field_override", [&](db::Statement& s) {
     (s.text(0) == "track" ? tracks : albums).insert(s.text(1));
+    // A main album names an album too, which the import has to find.
+    if (s.text(0) == "track" && s.text(2) == "main_album" && !s.is_null(3)) albums.insert(s.text(3));
     return njson{{"entityType", s.text(0)}, {"entityId", s.text(1)}, {"field", s.text(2)}, {"value", opt_json(s.opt_text(3))}};
   });
   out["preferred"] = rows(
@@ -445,9 +447,16 @@ ImportResult import_all(db::Connection& w, const njson& in) {
     auto type = o["entityType"].get<std::string>();
     auto id = mapped(type == "track" ? track_map : album_map, o["entityId"]);
     if (!id) continue;
+    const auto field = o["field"].get<std::string>();
+    auto value = o["value"].is_string() ? std::optional(o["value"].get<std::string>()) : std::nullopt;
+    // A main album is an album id: map it like the others, and drop the choice when the
+    // album is not here.
+    if (type == "track" && field == "main_album") {
+      value = mapped(album_map, o["value"]);
+      if (!value) continue;
+    }
     w.run("INSERT OR REPLACE INTO field_override (entity_type, entity_id, field, value, updated_at) VALUES (?, ?, ?, ?, ?)",
-          type, *id, o["field"].get<std::string>(),
-          o["value"].is_string() ? std::optional(o["value"].get<std::string>()) : std::nullopt, now);
+          type, *id, field, value, now);
     count("overrides");
   }
   for (const auto& p : in.value("preferred", njson::array())) {

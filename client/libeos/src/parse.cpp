@@ -73,6 +73,7 @@ Song song(const json& j) {
   s.recorded_date = opt<std::string>(j, "recordedDate");
   s.title_ids = get<std::vector<std::string>>(j, "titleIds");
   s.virtual_album_ids = get<std::vector<std::string>>(j, "virtualAlbumIds");
+  s.main_album_id = opt<std::string>(j, "mainAlbumId");
   return s;
 }
 

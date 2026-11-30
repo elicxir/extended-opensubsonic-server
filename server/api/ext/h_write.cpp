@@ -5,6 +5,7 @@
 
 #include "api/ext/model.h"
 #include "api/ext/suggestions.h"
+#include "api/subsonic/builders.h"
 #include "core/ids.h"
 #include "core/normalize.h"
 #include "media/artwork.h"
@@ -307,6 +308,39 @@ void add_write_routes(ExtRouter& r) {
         require_track(c.db, c.args[0]);
         c.write([&](db::Connection& w) {
           w.run("DELETE FROM track_arrangement WHERE track_id = ? AND source = ?", c.args[0], kManual);
+        });
+        return ok(songs(c, {c.args[0]})[0]);
+      },
+      Access::admin);
+
+  // -- main album: the album that stands for the song, its physical album or one of its
+  // virtual albums. Shared by the whole library like the albums themselves; /rest and
+  // /ext show its cover for the song.
+  r.add(
+      "PUT", "/ext/songs/{}/main-album",
+      [](ExtCtx& c) {
+        const auto& id = c.args[0];
+        require_track(c.db, id);
+        auto album = req_str(c.body(), "albumId");
+        if (!exists(c.db, "album", album)) throw not_found("Album not found");
+        if (!song_on_album(c.db, id, album)) throw conflict("The song is not on that album");
+        c.write([&](db::Connection& w) {
+          w.run(
+              "INSERT OR REPLACE INTO field_override (entity_type, entity_id, field, value, updated_at) "
+              "VALUES ('track', ?, 'main_album', ?, ?)",
+              id, album, db::now_ms());
+        });
+        return ok(songs(c, {id})[0]);
+      },
+      Access::admin);
+
+  r.add(
+      "DELETE", "/ext/songs/{}/main-album",
+      [](ExtCtx& c) {
+        require_track(c.db, c.args[0]);
+        c.write([&](db::Connection& w) {
+          w.run("DELETE FROM field_override WHERE entity_type = 'track' AND entity_id = ? AND field = 'main_album'",
+                c.args[0]);
         });
         return ok(songs(c, {c.args[0]})[0]);
       },

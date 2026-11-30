@@ -61,6 +61,10 @@ struct Song {
   std::optional<std::string> performance_kind;        // live, studio
   std::optional<std::string> recorded_date;
   std::vector<std::string> title_ids, virtual_album_ids;
+  // The album chosen to stand for the song (its physical album_id or one of
+  // virtual_album_ids), shared by the whole library. Unset when nobody chose one.
+  // While set, cover_art is that album's cover.
+  std::optional<std::string> main_album_id;
 };
 
 struct Album {
