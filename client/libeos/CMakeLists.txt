@@ -20,9 +20,12 @@ add_library(eos_client STATIC
   src/api_rest.cpp
   src/http.cpp
   src/md5.cpp
+  src/mpv.cpp
   src/parse.cpp
+  src/player.cpp
   src/sync.cpp
-  src/sync_message.cpp)
+  src/sync_message.cpp
+  src/worker.cpp)
 add_library(eos::client ALIAS eos_client)
 set_target_properties(eos_client PROPERTIES OUTPUT_NAME eos POSITION_INDEPENDENT_CODE ON)
 target_compile_features(eos_client PUBLIC cxx_std_20)
