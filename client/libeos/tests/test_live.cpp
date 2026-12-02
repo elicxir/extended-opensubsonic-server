@@ -4,10 +4,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <mutex>
 #include <cstdlib>
 #include <thread>
 
 #include "eos/client/api.h"
+#include "eos/client/sync.h"
 
 using namespace eos::client;
 
@@ -590,6 +593,108 @@ TEST_F(Live, ConcurrentCallsShareOneApi) {
     });
   for (auto& t : threads) t.join();
   EXPECT_EQ(ok, 160);
+}
+
+// Waits until `ok` holds, at most `ms`.
+template <class F>
+bool eventually(F ok, int ms = 5000) {
+  for (int waited = 0; waited < ms; waited += 20) {
+    if (ok()) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return ok();
+}
+
+// Two devices of one user share the queue; one of them makes the sound.
+TEST_F(Live, SyncSharedBetweenDevices) {
+  auto opening = find_song("Opening").id, battle = find_song("Battle").id;
+  SyncClient a(server, {"live-a", "Device A"}), b(server, {"live-b", "Device B"});
+  std::mutex mutex;
+  std::vector<std::string> errors;
+  int changes = 0;
+  a.on_error = [&](const std::string& m) {
+    std::lock_guard lock(mutex);
+    errors.push_back(m);
+  };
+  b.on_change = [&](const SyncState&, unsigned) {
+    std::lock_guard lock(mutex);
+    ++changes;
+  };
+  a.start();
+  b.start();
+  ASSERT_TRUE(eventually([&] { return a.status() == SyncStatus::connected && b.status() == SyncStatus::connected; }));
+  ASSERT_TRUE(eventually([&] { return a.is_shared() && b.is_shared(); }));
+
+  // An edit from one device reaches the other.
+  const auto before = b.state().revision;
+  ASSERT_TRUE(a.replace({opening, battle}));
+  ASSERT_TRUE(eventually([&] { return b.state().revision > before; }));
+  auto s = b.state();
+  ASSERT_EQ(s.queue.size(), 2u);
+  EXPECT_EQ(s.queue[0].track_id, opening);
+  EXPECT_EQ(s.current_index(), 0u);
+  {
+    std::lock_guard lock(mutex);
+    EXPECT_GT(changes, 0);
+  }
+
+  // The first device to report progress makes the sound.
+  ASSERT_TRUE(b.progress({.entry_id = s.queue[0].entry_id, .position_ms = 1000, .playing = true}));
+  ASSERT_TRUE(eventually([&] { return a.state().active_device_id == std::optional<std::string>("live-b"); }));
+  EXPECT_TRUE(b.is_active());
+  EXPECT_FALSE(a.is_active());
+  EXPECT_GE(a.position_now(), 1000);
+
+  // Remote commands from A move B's playback.
+  ASSERT_TRUE(a.next());
+  ASSERT_TRUE(eventually([&] { return b.state().current_entry_id == s.queue[1].entry_id; }));
+  ASSERT_TRUE(a.set_volume(30));
+  ASSERT_TRUE(eventually([&] { return b.state().volume == std::optional<int>(30); }));
+  ASSERT_TRUE(a.jump("no-such-entry"));
+  ASSERT_TRUE(eventually([&] {
+    std::lock_guard lock(mutex);
+    return !errors.empty();
+  }));
+  {
+    std::lock_guard lock(mutex);
+    EXPECT_EQ(errors[0], "No such entry: no-such-entry");
+  }
+
+  // A takes over the sound.
+  ASSERT_TRUE(a.transfer("live-a"));
+  ASSERT_TRUE(eventually([&] { return a.is_active() && !b.is_active(); }));
+  ASSERT_TRUE(eventually([&] {
+    for (const auto& d : b.state().devices)
+      if (d.id == "live-a") return d.active;
+    return false;
+  }));
+
+  // Another user's devices see none of it.
+  auto login = Api::login(server, env("EOS_TEST_USER2"), env("EOS_TEST_PASSWORD2"), "bob-sync");
+  Options bob = server;
+  bob.api_key = login.key;
+  SyncClient c(bob, {"live-bob", ""});
+  c.start();
+  ASSERT_TRUE(eventually([&] { return c.status() == SyncStatus::connected; }));
+  EXPECT_TRUE(c.state().queue.empty());
+  EXPECT_FALSE(c.is_shared());
+
+  // When B goes, A is alone again.
+  b.stop();
+  EXPECT_EQ(b.status(), SyncStatus::stopped);
+  EXPECT_FALSE(b.play());
+  ASSERT_TRUE(eventually([&] { return !a.is_shared(); }));
+  ASSERT_TRUE(a.clear());
+  ASSERT_TRUE(eventually([&] { return a.state().queue.empty(); }));
+}
+
+TEST_F(Live, SyncRefusedKey) {
+  Options bad = server;
+  bad.api_key = "nope";
+  SyncClient sync(bad, {"live-bad", ""});
+  sync.start();
+  EXPECT_TRUE(eventually([&] { return sync.status() == SyncStatus::unauthorized; }));
+  EXPECT_FALSE(sync.play());
 }
 
 }  // namespace

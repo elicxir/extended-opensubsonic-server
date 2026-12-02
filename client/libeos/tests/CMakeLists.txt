@@ -2,7 +2,7 @@ find_package(GTest REQUIRED)
 include(GoogleTest)
 
 # Unit tests: no server needed.
-add_executable(libeos_tests test_parse.cpp test_http.cpp)
+add_executable(libeos_tests test_parse.cpp test_http.cpp test_sync.cpp)
 target_link_libraries(libeos_tests PRIVATE eos::client nlohmann_json::nlohmann_json GTest::gtest_main)
 target_include_directories(libeos_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
 gtest_discover_tests(libeos_tests DISCOVERY_TIMEOUT 60)
