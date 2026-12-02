@@ -4,12 +4,18 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <mutex>
 #include <cstdlib>
 #include <thread>
 
 #include "eos/client/api.h"
+#include "eos/client/player.h"
+#include "eos/client/sync.h"
+#include "fake_output.h"
 
 using namespace eos::client;
+using eos::client::test::FakeOutput;
 
 namespace {
 
@@ -590,6 +596,218 @@ TEST_F(Live, ConcurrentCallsShareOneApi) {
     });
   for (auto& t : threads) t.join();
   EXPECT_EQ(ok, 160);
+}
+
+// Waits until `ok` holds, at most `ms`.
+template <class F>
+bool eventually(F ok, int ms = 5000) {
+  for (int waited = 0; waited < ms; waited += 20) {
+    if (ok()) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return ok();
+}
+
+// Two devices of one user share the queue; one of them makes the sound.
+TEST_F(Live, SyncSharedBetweenDevices) {
+  auto opening = find_song("Opening").id, battle = find_song("Battle").id;
+  SyncClient a(server, {"live-a", "Device A"}), b(server, {"live-b", "Device B"});
+  std::mutex mutex;
+  std::vector<std::string> errors;
+  int changes = 0;
+  a.on_error = [&](const std::string& m) {
+    std::lock_guard lock(mutex);
+    errors.push_back(m);
+  };
+  b.on_change = [&](const SyncState&, unsigned) {
+    std::lock_guard lock(mutex);
+    ++changes;
+  };
+  a.start();
+  b.start();
+  ASSERT_TRUE(eventually([&] { return a.status() == SyncStatus::connected && b.status() == SyncStatus::connected; }));
+  ASSERT_TRUE(eventually([&] { return a.is_shared() && b.is_shared(); }));
+
+  // An edit from one device reaches the other.
+  const auto before = b.state().revision;
+  ASSERT_TRUE(a.replace({opening, battle}));
+  ASSERT_TRUE(eventually([&] { return b.state().revision > before; }));
+  auto s = b.state();
+  ASSERT_EQ(s.queue.size(), 2u);
+  EXPECT_EQ(s.queue[0].track_id, opening);
+  EXPECT_EQ(s.current_index(), 0u);
+  {
+    std::lock_guard lock(mutex);
+    EXPECT_GT(changes, 0);
+  }
+
+  // The first device to report progress makes the sound.
+  ASSERT_TRUE(b.progress({.entry_id = s.queue[0].entry_id, .position_ms = 1000, .playing = true}));
+  ASSERT_TRUE(eventually([&] { return a.state().active_device_id == std::optional<std::string>("live-b"); }));
+  EXPECT_TRUE(b.is_active());
+  EXPECT_FALSE(a.is_active());
+  EXPECT_GE(a.position_now(), 1000);
+
+  // Remote commands from A move B's playback.
+  ASSERT_TRUE(a.next());
+  ASSERT_TRUE(eventually([&] { return b.state().current_entry_id == s.queue[1].entry_id; }));
+  ASSERT_TRUE(a.set_volume(30));
+  ASSERT_TRUE(eventually([&] { return b.state().volume == std::optional<int>(30); }));
+  ASSERT_TRUE(a.jump("no-such-entry"));
+  ASSERT_TRUE(eventually([&] {
+    std::lock_guard lock(mutex);
+    return !errors.empty();
+  }));
+  {
+    std::lock_guard lock(mutex);
+    EXPECT_EQ(errors[0], "No such entry: no-such-entry");
+  }
+
+  // A takes over the sound.
+  ASSERT_TRUE(a.transfer("live-a"));
+  ASSERT_TRUE(eventually([&] { return a.is_active() && !b.is_active(); }));
+  ASSERT_TRUE(eventually([&] {
+    for (const auto& d : b.state().devices)
+      if (d.id == "live-a") return d.active;
+    return false;
+  }));
+
+  // Another user's devices see none of it.
+  auto login = Api::login(server, env("EOS_TEST_USER2"), env("EOS_TEST_PASSWORD2"), "bob-sync");
+  Options bob = server;
+  bob.api_key = login.key;
+  SyncClient c(bob, {"live-bob", ""});
+  c.start();
+  ASSERT_TRUE(eventually([&] { return c.status() == SyncStatus::connected; }));
+  EXPECT_TRUE(c.state().queue.empty());
+  EXPECT_FALSE(c.is_shared());
+
+  // When B goes, A is alone again.
+  b.stop();
+  EXPECT_EQ(b.status(), SyncStatus::stopped);
+  EXPECT_FALSE(b.play());
+  ASSERT_TRUE(eventually([&] { return !a.is_shared(); }));
+  ASSERT_TRUE(a.clear());
+  ASSERT_TRUE(eventually([&] { return a.state().queue.empty(); }));
+}
+
+TEST_F(Live, SyncRefusedKey) {
+  Options bad = server;
+  bad.api_key = "nope";
+  SyncClient sync(bad, {"live-bad", ""});
+  sync.start();
+  EXPECT_TRUE(eventually([&] { return sync.status() == SyncStatus::unauthorized; }));
+  EXPECT_FALSE(sync.play());
+}
+
+// Two players of one user: the active one acts at once and reports; the other is a
+// remote control; play_here() moves the sound.
+TEST_F(Live, PlayerActiveAndRemote) {
+  auto opening = find_song("Opening"), battle = find_song("Battle");
+  auto api_ptr = std::make_shared<Api>(server);
+  PlayerOptions opts;
+  opts.stream_url = [](const std::string& t) { return "track:" + t; };
+  std::mutex mutex;
+  std::vector<PlayRecord> saved;
+  opts.save_plays = [&](const std::vector<PlayRecord>& p) {
+    std::lock_guard lock(mutex);
+    saved = p;
+  };
+  FakeOutput oa, ob;
+  Player a(api_ptr, {"player-a", "A"}, oa, opts), b(api_ptr, {"player-b", "B"}, ob, opts);
+  a.start();
+  b.start();
+  ASSERT_TRUE(eventually([&] {
+    return a.state().connection == SyncStatus::connected && b.state().connection == SyncStatus::connected;
+  }));
+  ASSERT_TRUE(eventually([&] { return a.state().shared_with_others; }));
+
+  // Nobody plays: A starts a queue and plays it at once, before the server answers.
+  a.play_tracks({opening.id, battle.id}, 0);
+  ASSERT_TRUE(eventually([&] { return oa.url() == "track:" + opening.id; }, 1000));
+  ASSERT_TRUE(eventually([&] { return a.state().active && a.state().current_entry_id.has_value(); }));
+  ASSERT_TRUE(eventually([&] { return oa.next() == "track:" + battle.id; }));  // gapless: handed over
+  ASSERT_TRUE(eventually([&] {
+    auto s = b.state();
+    return !s.active && s.shared.active_device_id == std::optional<std::string>("player-a") &&
+           s.current_track_id == opening.id && s.playing;
+  }));
+  EXPECT_TRUE(ob.url().empty());  // B makes no sound
+
+  // A pauses: at once here, and B hears of it.
+  a.pause();
+  ASSERT_TRUE(eventually([&] { return oa.paused(); }, 1000));
+  ASSERT_TRUE(eventually([&] { return !b.state().playing; }));
+  a.play();
+  ASSERT_TRUE(eventually([&] { return !oa.paused() && b.state().playing; }));
+
+  // B is a remote control: its "next" and volume reach A's output.
+  b.next();
+  ASSERT_TRUE(eventually([&] { return oa.url() == "track:" + battle.id; }));
+  ASSERT_TRUE(eventually([&] { return a.state().current_track_id == battle.id; }));
+  b.set_volume(40);
+  ASSERT_TRUE(eventually([&] { return oa.volume() == 40; }));
+
+  // Repeat (A's own): the last track goes on to the first without a gap; the play
+  // is counted and reaches the server.
+  const auto before = api_ptr->song(battle.id).play_count;
+  a.set_repeat("all");
+  ASSERT_TRUE(eventually([&] { return oa.next() == "track:" + opening.id; }));
+  oa.end_track();
+  ASSERT_TRUE(eventually([&] { return b.state().current_track_id == opening.id; }));
+  ASSERT_TRUE(eventually([&] { return api_ptr->song(battle.id).play_count > before; }));
+  {
+    std::lock_guard lock(mutex);
+    EXPECT_TRUE(saved.empty());  // sent, so nothing left to keep
+  }
+
+  // B takes the sound over: it plays from where A was, A stops.
+  b.play_here();
+  ASSERT_TRUE(eventually([&] { return b.state().active && ob.url() == "track:" + opening.id; }));
+  ASSERT_TRUE(eventually([&] { return !a.state().active && oa.url().empty(); }));
+
+  // With repeat off the last track ends the queue.
+  b.next();
+  ASSERT_TRUE(eventually([&] { return ob.url() == "track:" + battle.id; }));
+  ob.end_track();
+  ASSERT_TRUE(eventually([&] { return !b.state().playing && !a.state().playing; }));
+
+  // B goes away while it is the active device: A's play takes over.
+  b.stop();
+  ASSERT_TRUE(eventually([&] { return !a.state().shared_with_others; }));
+  a.play();
+  ASSERT_TRUE(eventually([&] { return a.state().active && !oa.url().empty(); }));
+  ASSERT_TRUE(eventually([&] { return a.state().shared.active_device_id == std::optional<std::string>("player-a"); }));
+  a.clear();
+  ASSERT_TRUE(eventually([&] { return oa.url().empty(); }));  // the queue is gone: nothing to play
+}
+
+// A track the server would not play is skipped; a stream that broke off goes on
+// from where it stopped.
+TEST_F(Live, PlayerSkipsFailuresAndResumesBrokenStreams) {
+  auto opening = find_song("Opening"), battle = find_song("Battle");
+  auto api_ptr = std::make_shared<Api>(server);
+  PlayerOptions opts;
+  opts.stream_url = [](const std::string& t) { return "track:" + t; };
+  FakeOutput out;
+  Player p(api_ptr, {"player-solo", "Solo"}, out, opts);
+  p.start();
+  ASSERT_TRUE(eventually([&] { return p.state().connection == SyncStatus::connected; }));
+  p.play_tracks({opening.id, battle.id}, 0);
+  ASSERT_TRUE(eventually([&] { return p.state().active && p.state().current_entry_id.has_value(); }));
+
+  const int loads = out.plays();
+  out.cut_at(30);
+  ASSERT_TRUE(eventually([&] { return out.plays() > loads; }));
+  EXPECT_EQ(out.url(), "track:" + opening.id);
+  EXPECT_DOUBLE_EQ(out.start(), 30);
+
+  out.fail();  // the server is there: the track's fault
+  ASSERT_TRUE(eventually([&] { return out.url() == "track:" + battle.id; }));
+  ASSERT_TRUE(eventually([&] { auto s = p.state();
+    return s.shared.current() && s.shared.current()->track_id == battle.id; }));
+  p.clear();
+  ASSERT_TRUE(eventually([&] { return out.url().empty(); }));
 }
 
 }  // namespace
