@@ -38,7 +38,7 @@ using SessionPtr = std::shared_ptr<Session>;
 // "active" one - makes the sound and reports its position; the others only display.
 //
 // Device -> server:  hello, queue.edit, control (incl. volume / mute), progress,
-//                    transfer
+//                    transfer, forget
 // Server -> device:  state (whole queue + playback), playback, devices, error
 //
 // The queue is written to the database before it is broadcast; positions are written
@@ -102,6 +102,7 @@ class SessionHub {
   void on_control(const SessionPtr& s, UserState& u, const nlohmann::json& m);
   void on_progress(const SessionPtr& s, UserState& u, const nlohmann::json& m);
   void on_transfer(const SessionPtr& s, UserState& u, const nlohmann::json& m);
+  void on_forget(const SessionPtr& s, UserState& u, const nlohmann::json& m);
 
   nlohmann::json playback_fields(const UserState& u) const;
   nlohmann::json state_json(const UserState& u) const;

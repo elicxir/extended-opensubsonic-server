@@ -23,6 +23,7 @@
 | `control` | `action` と値（下記） | リモコンの操作 |
 | `progress` | `entryId?`、`positionMs`、`playing`、`volume?`、`muted?` | 再生端末が今の状態を知らせます。10 秒ごとと、曲の切り替え、シーク、一時停止、音量の変更のとき |
 | `transfer` | `targetDeviceId` | 再生端末を切り替えます。相手は接続中でなければなりません |
+| `forget` | `deviceId` | 接続していない端末を一覧（とデータベース）から消します。接続中の端末と再生端末は消せません（`error`）。消した端末も、また `hello` を送れば一覧に戻ります |
 
 ### `queue.edit` の `ops`
 
@@ -59,7 +60,7 @@
 | --- | --- | --- |
 | `state` | `queue`、`revision` と下の再生状態の項目すべて | `hello` の直後と、キューが変わったとき（全端末へ） |
 | `playback` | `revision`、`currentEntryId`、`positionMs`、`playing`、`activeDeviceId`、`volume`、`muted`、`at` | `control`、`progress`、`transfer` のたび（全端末へ） |
-| `devices` | `devices`：`[{"id", "name", "client", "connected", "active", "volume", "muted"}]` | 端末の接続・切断、`transfer` のとき |
+| `devices` | `devices`：`[{"id", "name", "client", "connected", "active", "volume", "muted"}]` | 端末の接続・切断、`transfer`、`forget` のとき |
 | `error` | `message` | 送った端末へだけ |
 
 - `revision` はキューの中身が変わるたびに 1 増えます。

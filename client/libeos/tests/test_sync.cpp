@@ -36,6 +36,7 @@ TEST(Sync, OutgoingMessages) {
   EXPECT_EQ(sync_message::progress({.entry_id = "E1", .position_ms = 42000, .playing = true, .volume = 60}),
             json({{"type", "progress"}, {"entryId", "E1"}, {"positionMs", 42000}, {"playing", true}, {"volume", 60}}));
   EXPECT_EQ(sync_message::transfer("phone"), json({{"type", "transfer"}, {"targetDeviceId", "phone"}}));
+  EXPECT_EQ(sync_message::forget("old"), json({{"type", "forget"}, {"deviceId", "old"}}));
 }
 
 TEST(Sync, IncomingMessages) {

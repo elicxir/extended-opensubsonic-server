@@ -17,6 +17,7 @@ json op(const QueueOp& op);
 json control(const std::string& action, json values = json::object());
 json progress(const Progress& p);
 json transfer(const std::string& target_device_id);
+json forget(const std::string& device_id);
 
 // What one message from the server did to `state`.
 struct Applied {

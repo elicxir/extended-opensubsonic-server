@@ -228,6 +228,30 @@ TEST_F(SyncTest, ControlProgressAndTransfer) {
   EXPECT_EQ(pi.sink->last("error")["message"], "That device is not connected");
 }
 
+TEST_F(SyncTest, ForgetADeviceThatIsGone) {
+  auto pi = device("pi"), phone = device("phone"), old = device("old");
+  send(pi, {{"type", "progress"}, {"positionMs", 0}, {"playing", false}});  // pi plays
+  send(phone, {{"type", "forget"}, {"deviceId", "old"}});
+  EXPECT_EQ(phone.sink->last("error")["message"], "That device is connected");
+  send(phone, {{"type", "forget"}, {"deviceId", "nope"}});
+  EXPECT_EQ(phone.sink->last("error")["message"], "No such device");
+
+  hub->disconnect(old.session);
+  hub->disconnect(pi.session);
+  send(phone, {{"type", "forget"}, {"deviceId", "pi"}});
+  EXPECT_EQ(phone.sink->last("error")["message"], "That device is the one playing; move playback first");
+
+  send(phone, {{"type", "forget"}, {"deviceId", "old"}});
+  auto devices = phone.sink->last("devices")["devices"];
+  ASSERT_EQ(devices.size(), 2u);
+  for (const auto& d : devices) EXPECT_NE(d["id"], "old");
+  EXPECT_FALSE(conn->scalar_text("SELECT name FROM device WHERE id = 'old'").has_value());
+
+  // It comes back when it connects again.
+  auto again = device("old");
+  EXPECT_EQ(again.sink->last("devices")["devices"].size(), 3u);
+}
+
 TEST_F(SyncTest, VolumeIsPerDeviceAndRemembered) {
   auto pi = device("pi"), phone = device("phone");
   send(phone, {{"type", "control"}, {"action", "volume"}, {"volume", 30}});

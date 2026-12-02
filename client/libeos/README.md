@@ -63,6 +63,7 @@ if (sync.is_active()) { /* この端末が鳴らす。10 秒ごとなどに prog
 sync.progress({.entry_id = entry, .position_ms = 42000, .playing = true});
 if (sync.is_shared()) { /* ほかの端末もつながっている（共有中） */ }
 sync.transfer("pi-livingroom");  // 鳴らす端末を替える
+sync.forget("old-laptop");       // 使わなくなった端末を一覧から消す（接続していないものだけ）
 ```
 
 - 自前のスレッドで接続し、`hello` を送り、切れたら 1, 2, 4 … 最大 30 秒の間隔でつなぎ直します。API キーが拒まれたら `SyncStatus::unauthorized` で止まります。

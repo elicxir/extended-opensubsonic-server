@@ -55,6 +55,8 @@ json transfer(const std::string& target_device_id) {
   return {{"type", "transfer"}, {"targetDeviceId", target_device_id}};
 }
 
+json forget(const std::string& device_id) { return {{"type", "forget"}, {"deviceId", device_id}}; }
+
 namespace {
 
 void read_playback(SyncState& s, const json& m) {
