@@ -23,6 +23,10 @@
 //
 // Repeat is the active device's own setting (the server keeps none). Shuffle is not a
 // mode: shuffle the tracks before play_tracks() or append().
+//
+// Local mode (PlayerOptions::local, and always for a session without an API key,
+// i.e. a plain OpenSubsonic server): no SyncClient; the queue is kept here, by the
+// same rules as the server's, and this device is always the one that plays.
 #pragma once
 
 #include <cstdint>
@@ -58,11 +62,18 @@ struct PlayerOptions {
   std::function<void(const std::vector<PlayRecord>&)> save_plays;
   int progress_interval_ms = 10'000;
   int max_failures = 3;  // tracks in a row that would not play before it stops
+
+  // Local mode: the queue is not shared. Where it starts (from an earlier run; loaded,
+  // not played) and where to keep it when it changes (on the player's thread).
+  bool local = false;
+  std::optional<SyncState> local_queue;
+  std::function<void(const SyncState&)> save_local_queue;
 };
 
 struct PlayerState {
   SyncState shared;       // the queue and the server's view of playback
   SyncStatus connection = SyncStatus::stopped;
+  bool local = false;     // local mode: nothing is shared
   bool active = false;    // this device makes the sound
   bool shared_with_others = false;  // another device of the user is connected
   // What is playing, as this device sees it: its own when active, else the server's.
@@ -102,8 +113,16 @@ class Player {
   // Where the current track is now, in ms (the output's when active).
   int64_t position_ms() const;
 
-  // For queue edits that do not start anything: append, insert_after, remove, move, clear.
-  SyncClient& sync();
+  // Null in local mode.
+  SyncClient* sync();
+
+  // ---- queue edits (to the server, or to the local queue) ----
+  void append(std::vector<std::string> track_ids);
+  void play_next(std::vector<std::string> track_ids);  // after the current entry
+  void insert_at(std::vector<std::string> track_ids, int index);
+  void remove(std::vector<std::string> entry_ids);
+  void move(const std::string& entry_id, int to_index);
+  void clear();
 
   // ---- transport: local when active, sent to the server otherwise ----
   // A new queue, played from `index` at once.

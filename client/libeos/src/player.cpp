@@ -40,7 +40,9 @@ struct Player::Impl {
   SyncDeviceInfo device;
   PlayerOptions opt;
   std::atomic<Output*> output{nullptr};
-  std::unique_ptr<SyncClient> sync;
+  std::unique_ptr<SyncClient> sync;  // null in local mode
+  bool local = false;
+  uint64_t local_ids = 0;
   std::shared_ptr<Worker> worker = std::make_shared<Worker>();
 
   // ---- worker thread only ----
@@ -110,6 +112,12 @@ struct Player::Impl {
   }
 
   void post(std::function<void()> f) { worker->post(std::move(f)); }
+  int64_t server_time() const { return sync ? sync->server_time() : now_ms(); }
+
+  // The queue: edits go to the server, or are applied here in local mode.
+  void edit(std::vector<QueueOp> ops);
+  void apply_local(const std::vector<QueueOp>& ops);
+  void save_local();
 
   // playback
   void load(const std::optional<std::string>& e, const std::string& t, double at, bool play);
@@ -192,6 +200,17 @@ void Player::Impl::update_next() {
 }
 
 void Player::Impl::report() {
+  if (local) {
+    // The local queue's playback is this device's.
+    server.current_entry_id = entry;
+    server.position_ms = static_cast<int64_t>(std::llround(local_position() * 1000));
+    server.playing = playing;
+    server.at = now_ms();
+    server.volume = volume;
+    server.muted = muted;
+    save_local();
+    return;
+  }
   if (!active || !entry) return;
   Progress p;
   p.entry_id = entry;
@@ -241,7 +260,8 @@ void Player::Impl::end_of_queue() {
 void Player::Impl::take_over(bool play) {
   active = true;
   pending.clear();
-  if (server.active_device_id && *server.active_device_id != device.device_id) sync->transfer(device.device_id);
+  if (sync && server.active_device_id && *server.active_device_id != device.device_id)
+    sync->transfer(device.device_id);
   const QueueEntry* c = server.current();
   if (!c && !server.queue.empty()) c = &server.queue.front();
   if (!c) {
@@ -292,7 +312,7 @@ void Player::Impl::follow() {
     position = 0;
     return;
   }
-  const double at = server.position_at(sync->server_time()) / 1000.0;
+  const double at = server.position_at(server_time()) / 1000.0;
   if (entry != target->entry_id) {
     retried_at = -1;
     if (server.playing) {
@@ -573,10 +593,108 @@ void Player::Impl::attach(Output& o) {
   });
 }
 
+// ---- the queue ----
+
+void Player::Impl::edit(std::vector<QueueOp> ops) {
+  if (!local) {
+    sync->edit(ops);
+    return;
+  }
+  report();  // the local queue's playback as it is now
+  apply_local(ops);
+  follow();  // the entry playing may have gone
+  update_next();
+  report();
+  publish(player_queue | player_playback);
+}
+
+// The server's rules (docs/sync.md), for the queue kept here.
+void Player::Impl::apply_local(const std::vector<QueueOp>& ops) {
+  auto make = [this](const std::vector<std::string>& tracks) {
+    std::vector<QueueEntry> v;
+    for (const auto& t : tracks) v.push_back({"local-" + std::to_string(++local_ids), t});
+    return v;
+  };
+  auto& q = server.queue;
+  bool changed = false;
+  for (const auto& op : ops) {
+    if (op.op == "replace") {
+      q = make(op.tracks);
+      const int i = op.index.value_or(0);
+      if (q.empty())
+        server.current_entry_id.reset();
+      else
+        server.current_entry_id = q[i >= 0 && i < static_cast<int>(q.size()) ? i : 0].entry_id;
+      server.position_ms = op.position_ms.value_or(0);
+      changed = true;
+    } else if (op.op == "insert") {
+      auto added = make(op.tracks);
+      if (added.empty()) continue;
+      size_t at = q.size();
+      if (op.after_entry_id) {
+        auto i = index_of(op.after_entry_id);
+        if (!i) continue;
+        at = *i + 1;
+      } else if (op.index) {
+        at = static_cast<size_t>(std::clamp(*op.index, 0, static_cast<int>(q.size())));
+      }
+      q.insert(q.begin() + static_cast<long>(at), added.begin(), added.end());
+      if (!server.current_entry_id) {
+        server.current_entry_id = added.front().entry_id;
+        server.position_ms = 0;
+      }
+      changed = true;
+    } else if (op.op == "remove") {
+      auto gone = [&](const QueueEntry& e) {
+        return std::find(op.entry_ids.begin(), op.entry_ids.end(), e.entry_id) != op.entry_ids.end();
+      };
+      auto current = index_of(server.current_entry_id);
+      const bool current_gone = current && gone(q[*current]);
+      size_t before_current = 0;
+      for (size_t i = 0; current && i < *current; ++i) before_current += gone(q[i]) ? 1 : 0;
+      const size_t size = q.size();
+      std::erase_if(q, gone);
+      if (q.size() == size) continue;
+      if (current_gone) {
+        // The next entry (now in the same place) becomes current.
+        if (q.empty()) {
+          server.current_entry_id.reset();
+          server.playing = false;
+        } else {
+          server.current_entry_id = q[std::min(*current - before_current, q.size() - 1)].entry_id;
+        }
+        server.position_ms = 0;
+      }
+      changed = true;
+    } else if (op.op == "move") {
+      auto i = op.entry_ids.empty() ? std::nullopt : index_of(op.entry_ids.front());
+      if (!i) continue;
+      QueueEntry e = q[*i];
+      q.erase(q.begin() + static_cast<long>(*i));
+      q.insert(q.begin() + std::clamp<long>(op.index.value_or(0), 0, static_cast<long>(q.size())), e);
+      changed = true;
+    } else if (op.op == "clear") {
+      q.clear();
+      server.current_entry_id.reset();
+      server.playing = false;
+      server.position_ms = 0;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  ++server.revision;
+  server.at = now_ms();
+}
+
+void Player::Impl::save_local() {
+  if (local && opt.save_local_queue) opt.save_local_queue(server);
+}
+
 void Player::Impl::publish(unsigned changes) {
   PlayerState s;
   s.shared = server;
   s.connection = status;
+  s.local = local;
   s.active = active;
   for (const auto& d : server.devices)
     if (d.connected && d.id != device.device_id) s.shared_with_others = true;
@@ -609,7 +727,8 @@ void Player::Impl::publish(unsigned changes) {
 Player::Player(std::shared_ptr<Api> api, SyncDeviceInfo device, Output& output, PlayerOptions options)
     : impl_(std::make_shared<Impl>()) {
   impl_->owner = this;
-  impl_->sync = std::make_unique<SyncClient>(api->options(), device);
+  impl_->local = options.local || api->options().api_key.empty();
+  if (!impl_->local) impl_->sync = std::make_unique<SyncClient>(api->options(), device);
   impl_->api = std::move(api);
   impl_->device = std::move(device);
   impl_->plays = std::move(options.pending_plays);
@@ -617,6 +736,26 @@ Player::Player(std::shared_ptr<Api> api, SyncDeviceInfo device, Output& output, 
   impl_->output = &output;
   impl_->attach(output);
 
+  if (impl_->local) {
+    // Always the device that plays. A saved queue is shown, not played: starting the
+    // application never makes a sound.
+    auto& i = *impl_;
+    i.active = true;
+    if (i.opt.local_queue) i.server = *i.opt.local_queue;
+    i.server.active_device_id = i.device.device_id;
+    i.server.playing = false;
+    for (const auto& e : i.server.queue)
+      if (e.entry_id.rfind("local-", 0) == 0)
+        i.local_ids = std::max<uint64_t>(i.local_ids, std::strtoull(e.entry_id.c_str() + 6, nullptr, 10));
+    if (const QueueEntry* c = i.server.current()) {
+      i.entry = c->entry_id;
+      i.track = c->track_id;
+      i.position = i.server.position_ms / 1000.0;
+    }
+    if (i.server.volume) i.volume = *i.server.volume;
+    if (i.server.muted) i.muted = *i.server.muted;
+    return;
+  }
   std::weak_ptr<Worker> w = impl_->worker;
   Impl* self = impl_.get();
   impl_->sync->on_change = [w, self](const SyncState& s, unsigned what) {
@@ -634,17 +773,27 @@ Player::~Player() { stop(); }
 
 void Player::start() {
   impl_->worker->start();
-  impl_->sync->start();
+  if (impl_->sync)
+    impl_->sync->start();
+  else
+    impl_->post([i = impl_.get()] {
+      i->out().set_volume(i->volume);
+      i->out().set_muted(i->muted);
+      i->publish(player_queue | player_playback | player_connection);
+    });
 }
 
 void Player::stop() {
-  impl_->sync->stop();
+  if (impl_->sync) impl_->sync->stop();
   impl_->worker->stop();
   // Nothing runs on the worker now.
   auto& i = *impl_;
   if (i.loaded) i.out().stop();
+  if (i.loaded) i.position = i.out().position();
   i.loaded = i.playing = false;
-  i.active = false;
+  i.active = i.local;
+  i.server.playing = false;
+  i.save_local();
   i.pending.clear();
   i.provisional.reset();
   i.progress_timer = i.retry_timer = 0;
@@ -669,15 +818,51 @@ int64_t Player::position_ms() const {
       return static_cast<int64_t>(std::llround(impl_->output.load()->position() * 1000));
     }
   }
-  return impl_->sync->position_now();
+  return impl_->sync ? impl_->sync->position_now() : 0;
 }
 
-SyncClient& Player::sync() { return *impl_->sync; }
+SyncClient* Player::sync() { return impl_->sync.get(); }
+
+void Player::append(std::vector<std::string> track_ids) {
+  impl_->post([i = impl_.get(), ids = std::move(track_ids)] { i->edit({QueueOp::append(ids)}); });
+}
+
+void Player::play_next(std::vector<std::string> track_ids) {
+  impl_->post([i = impl_.get(), ids = std::move(track_ids)] {
+    auto anchor = i->active ? i->entry : i->server.current_entry_id;
+    if (anchor && i->index_of(anchor))
+      i->edit({QueueOp::insert_after(ids, *anchor)});
+    else
+      i->edit({QueueOp::append(ids)});
+  });
+}
+
+void Player::insert_at(std::vector<std::string> track_ids, int index) {
+  impl_->post([i = impl_.get(), ids = std::move(track_ids), index] { i->edit({QueueOp::insert_at(ids, index)}); });
+}
+
+void Player::remove(std::vector<std::string> entry_ids) {
+  impl_->post([i = impl_.get(), ids = std::move(entry_ids)] { i->edit({QueueOp::remove(ids)}); });
+}
+
+void Player::move(const std::string& entry_id, int to_index) {
+  impl_->post([i = impl_.get(), entry_id, to_index] { i->edit({QueueOp::move(entry_id, to_index)}); });
+}
+
+void Player::clear() {
+  impl_->post([i = impl_.get()] { i->edit({QueueOp::clear()}); });
+}
 
 void Player::play_tracks(std::vector<std::string> track_ids, int index) {
   impl_->post([i = impl_.get(), track_ids = std::move(track_ids), index] {
     if (track_ids.empty()) return;
     const int at = std::clamp(index, 0, static_cast<int>(track_ids.size()) - 1);
+    if (i->local) {
+      i->edit({QueueOp::replace(track_ids, at)});
+      if (const QueueEntry* c = i->server.current()) i->go(*c);
+      i->publish(player_playback);
+      return;
+    }
     const bool here = i->active || i->should_take_over();
     if (!i->sync->replace(track_ids, at)) return;
     if (!here) {
