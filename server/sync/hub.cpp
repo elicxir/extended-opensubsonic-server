@@ -240,6 +240,7 @@ void SessionHub::receive(const SessionPtr& s, std::string_view text) {
     if (type == "control") return on_control(s, u, m);
     if (type == "progress") return on_progress(s, u, m);
     if (type == "transfer") return on_transfer(s, u, m);
+    if (type == "forget") return on_forget(s, u, m);
     error(s, "Unknown message type: " + type);
   } catch (const json::exception& e) {
     error(s, std::string("Invalid message: ") + e.what());
@@ -486,6 +487,20 @@ void SessionHub::on_transfer(const SessionPtr& s, UserState& u, const json& m) {
   u.position_dirty = true;
   persist_position(s->user_id, u);
   broadcast(u, playback_json(u));
+  broadcast(u, devices_json(u));
+}
+
+// Takes a device that is not connected off the list (and out of the database). It
+// comes back if it says hello again. The device that plays stays: it holds the
+// playback's place until it is back or playback is moved.
+void SessionHub::on_forget(const SessionPtr& s, UserState& u, const json& m) {
+  auto id = m.value("deviceId", "");
+  auto d = u.devices.find(id);
+  if (d == u.devices.end()) return error(s, "No such device");
+  if (d->second.connections > 0) return error(s, "That device is connected");
+  if (id == u.active_device) return error(s, "That device is the one playing; move playback first");
+  u.devices.erase(d);
+  writer_.run([&](db::Connection& c) { c.run("DELETE FROM device WHERE id = ? AND user_id = ?", id, s->user_id); });
   broadcast(u, devices_json(u));
 }
 

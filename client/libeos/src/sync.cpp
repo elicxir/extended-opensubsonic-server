@@ -462,4 +462,6 @@ bool SyncClient::transfer(const std::string& target_device_id) {
   return impl_->send(sync_message::transfer(target_device_id));
 }
 
+bool SyncClient::forget(const std::string& device_id) { return impl_->send(sync_message::forget(device_id)); }
+
 }  // namespace eos::client

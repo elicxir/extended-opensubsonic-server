@@ -175,6 +175,8 @@ class SyncClient {
   bool progress(const Progress& p);
   // Makes another (connected) device the active one, or this one.
   bool transfer(const std::string& target_device_id);
+  // Takes a device that is not connected (and not the active one) off the list.
+  bool forget(const std::string& device_id);
 
  private:
   struct Impl;
