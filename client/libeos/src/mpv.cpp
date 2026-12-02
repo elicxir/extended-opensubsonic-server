@@ -536,6 +536,10 @@ Mpv::Mpv(MpvOptions options) : impl_(std::make_unique<Impl>()) {
   std::vector<std::string> args = {
       "--idle=yes",
       "--no-video",
+      // Started without a console or standard handles, the Windows mpv.exe thinks it
+      // was opened from Explorer and turns on its pseudo-gui profile, whose
+      // force-window=yes shows an empty mpv window. Options given here come after it.
+      "--force-window=no",
       "--no-terminal",
       "--no-config",
       "--load-scripts=no",
