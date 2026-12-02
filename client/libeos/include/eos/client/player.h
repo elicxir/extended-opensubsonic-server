@@ -60,6 +60,7 @@ struct PlayerOptions {
   // change (called on the player's thread).
   std::vector<PlayRecord> pending_plays;
   std::function<void(const std::vector<PlayRecord>&)> save_plays;
+  bool count_plays = true;  // false: nothing is scrobbled (test and demo runs)
   int progress_interval_ms = 10'000;
   int max_failures = 3;  // tracks in a row that would not play before it stops
 

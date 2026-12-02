@@ -545,7 +545,7 @@ void Player::Impl::retry_later() {
 
 // The playing device counts the play (docs/sync.md). Kept until the server has it.
 void Player::Impl::count_play(const std::string& t) {
-  if (t.empty()) return;
+  if (t.empty() || !opt.count_plays) return;
   plays.push_back({t, now_ms()});
   if (plays.size() > kMaxPlays) plays.erase(plays.begin());
   if (opt.save_plays) opt.save_plays(plays);
