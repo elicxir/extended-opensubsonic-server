@@ -810,4 +810,119 @@ TEST_F(Live, PlayerSkipsFailuresAndResumesBrokenStreams) {
   ASSERT_TRUE(eventually([&] { return out.url().empty(); }));
 }
 
+TEST_F(Live, UsersManagedByAnAdministrator) {
+  api.create_user("carol", "pw-carol");
+  bool listed = false;
+  for (auto& u : api.users())
+    if (u.username == "carol") listed = !u.admin;
+  EXPECT_TRUE(listed);
+
+  Options o = server;
+  o.api_key = Api::login(server, "carol", "pw-carol", "carol-device").key;
+  Api carol(o);
+  EXPECT_FALSE(carol.user().admin);
+  try {
+    carol.users();
+    FAIL();
+  } catch (const Error& e) {
+    EXPECT_TRUE(e.forbidden());
+  }
+
+  // Her own password; her key keeps working.
+  carol.change_password("carol", "pw-new");
+  EXPECT_THROW(Api::login(server, "carol", "pw-carol", "again"), Error);
+  EXPECT_FALSE(Api::login(server, "carol", "pw-new", "again").key.empty());
+  carol.ping();
+
+  api.update_user("carol", {.admin = true});
+  EXPECT_TRUE(carol.user().admin);
+  try {
+    api.create_user("carol", "x");
+    FAIL();
+  } catch (const Error& e) {
+    EXPECT_EQ(e.kind(), Error::Kind::subsonic);
+    EXPECT_EQ(e.subsonic_code(), 0);
+  }
+
+  // Deleted: her keys stop working at once.
+  api.delete_user("carol");
+  try {
+    carol.ping();
+    FAIL();
+  } catch (const Error& e) {
+    EXPECT_TRUE(e.unauthorized());
+  }
+  try {
+    api.delete_user("carol");
+    FAIL();
+  } catch (const Error& e) {
+    EXPECT_TRUE(e.not_found());
+  }
+
+  // alice is the only administrator again: she cannot step down.
+  try {
+    api.update_user("alice", {.admin = false});
+    FAIL();
+  } catch (const Error& e) {
+    EXPECT_EQ(e.subsonic_code(), 0);
+  }
+  EXPECT_TRUE(api.user().admin);
+}
+
+TEST_F(Live, ShareLinksAndSettings) {
+  auto settings = api.settings();
+  EXPECT_FALSE(settings.share_enabled);  // off until an administrator turns it on
+  EXPECT_FALSE(settings.share_public_url);
+  EXPECT_FALSE(api.user().share);
+  auto opening = find_song("Opening");
+  try {
+    api.create_share({opening.id});
+    FAIL();
+  } catch (const Error& e) {
+    EXPECT_TRUE(e.forbidden());
+  }
+
+  Options o = server;
+  o.api_key = Api::login(server, env("EOS_TEST_USER2"), env("EOS_TEST_PASSWORD2"), "bob-share").key;
+  Api bob(o);
+  try {
+    bob.update_settings({.share_enabled = true});
+    FAIL();
+  } catch (const Error& e) {
+    EXPECT_TRUE(e.forbidden());
+    EXPECT_EQ(e.http_status(), 403);
+  }
+
+  EXPECT_TRUE(api.update_settings({.share_enabled = true}).share_enabled);
+  EXPECT_TRUE(api.settings().share_enabled);
+  EXPECT_TRUE(api.user().share);
+
+  auto s = api.create_share({opening.id}, "for you", 4102444800000);
+  EXPECT_EQ(s.url, server.base_url + "/share/" + s.id);
+  EXPECT_EQ(s.description, "for you");
+  EXPECT_EQ(s.username, "alice");
+  EXPECT_EQ(s.expires, "2100-01-01T00:00:00.000Z");
+  EXPECT_EQ(s.visit_count, 0);
+  ASSERT_EQ(s.songs.size(), 1u);
+  EXPECT_EQ(s.songs[0].id, opening.id);
+
+  api.update_share(s.id, {.description = "new", .expires_ms = 0});
+  auto mine = api.shares();
+  ASSERT_EQ(mine.size(), 1u);
+  EXPECT_EQ(mine[0].description, "new");
+  EXPECT_FALSE(mine[0].expires);
+  EXPECT_TRUE(bob.shares().empty());  // only your own
+  try {
+    bob.delete_share(s.id);
+    FAIL();
+  } catch (const Error& e) {
+    EXPECT_TRUE(e.not_found());
+  }
+
+  api.delete_share(s.id);
+  EXPECT_TRUE(api.shares().empty());
+  EXPECT_FALSE(api.update_settings({.share_enabled = false}).share_enabled);
+  EXPECT_FALSE(api.user().share);
+}
+
 }  // namespace

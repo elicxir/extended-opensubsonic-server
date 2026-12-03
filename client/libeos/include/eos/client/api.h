@@ -124,6 +124,26 @@ class Api {
   ScanStatus scan_status();
   ScanStatus start_scan(bool full = false);  // admin
 
+  // ---- /rest: users ----
+  // Everything but changing your own password is for administrators. The last
+  // administrator can be neither deleted nor demoted (Error, subsonic code 0). A
+  // deleted user's keys stop working at once and their /ext/session is closed.
+  std::vector<User> users();
+  void create_user(const std::string& username, const std::string& password, bool admin = false);
+  void update_user(const std::string& username, const UserUpdate& update);
+  void delete_user(const std::string& username);
+  void change_password(const std::string& username, const std::string& password);
+
+  // ---- /rest: share links (while User::share is true; else Error.forbidden()) ----
+  // Your own, newest first.
+  std::vector<Share> shares();
+  // ids: songs, albums and playlists, taken as their songs now. expires_ms: UNIX ms.
+  Share create_share(const std::vector<std::string>& ids, const std::string& description = {},
+                     std::optional<int64_t> expires_ms = std::nullopt);
+  // Your own, or anyone's for an administrator.
+  void update_share(const std::string& id, const ShareUpdate& update);
+  void delete_share(const std::string& id);
+
   // ---- /rest: browsing ----
   Artists artists();
   Artist artist(const std::string& id);  // with albums
@@ -199,6 +219,11 @@ class Api {
   std::vector<Preferred> preferred();
   void set_preferred(const std::string& composition_id, const std::string& song_id);
   void clear_preferred(const std::string& composition_id);
+
+  // ---- /ext: server settings (administrators only) ----
+  ServerSettings settings();
+  // Changes what is set; returns the settings after the change. Takes effect at once.
+  ServerSettings update_settings(const SettingsUpdate& update);
 
   // ---- /ext: API keys of the logged-in user ----
   std::vector<ApiKeyInfo> api_keys();

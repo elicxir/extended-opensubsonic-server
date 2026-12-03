@@ -29,6 +29,14 @@ Graph more = api.graph({.seed = g.nodes[1].id, .depth = 1});
 
 // 曲の詳細：楽曲・編曲・作品の名前と出どころ、ファイル、タグ
 SongDetail d = api.song_detail(album.songs[0].id);
+
+// 管理者：ユーザー管理と、共有リンクのオン・オフ
+api.create_user("carol", password);
+api.update_user("carol", {.admin = true});
+api.update_settings({.share_enabled = true});
+
+// 共有リンク（api.user().share が true のとき）。url をそのまま人に渡す
+Share s = api.create_share({album.id}, "聴いてみて");
 ```
 
 - eos ではない OpenSubsonic サーバー（Navidrome など）には `Api::token_login()` で入ります。返ってきた `username`、`token`、`salt` を `Options` に入れると、`/rest` の呼び出しがトークン認証（`u`、`t`、`s`）で通ります。`/ext` はありません。
