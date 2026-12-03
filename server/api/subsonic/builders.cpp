@@ -104,11 +104,8 @@ namespace {
 // Albums `al` the track `t` is on: its physical album, or a virtual album it is linked
 // to from source ?2 up and not excluded by hand.
 constexpr const char* kSongOnAlbumSql =
-    "al.missing = 0 AND (al.id = t.album_id OR ("
-    "  EXISTS (SELECT 1 FROM album_track at WHERE at.track_id = t.id AND at.album_id = al.id "
-    "    AND at.excluded = 0 AND at.source >= ?2) "
-    "  AND NOT EXISTS (SELECT 1 FROM album_track x WHERE x.track_id = t.id AND x.album_id = al.id "
-    "    AND x.excluded = 1)))";
+    "al.missing = 0 AND (al.id = t.album_id OR EXISTS ("
+    "  SELECT 1 FROM album_track_active at WHERE at.track_id = t.id AND at.album_id = al.id AND at.source >= ?2))";
 
 }  // namespace
 
@@ -342,10 +339,8 @@ std::optional<Node> Loader::artist(const std::string& id, const std::string& ele
 std::vector<std::string> Loader::album_track_ids(const std::string& album_id) {
   if (db_.scalar_text("SELECT kind FROM album WHERE id = ?", album_id) == "virtual") {
     return ids(
-        "SELECT t.id FROM album_track at JOIN track t ON t.id = at.track_id "
-        "WHERE at.album_id = ?1 AND at.excluded = 0 AND t.missing = 0 AND NOT EXISTS ("
-        "  SELECT 1 FROM album_track x WHERE x.album_id = at.album_id AND x.track_id = at.track_id "
-        "  AND x.excluded = 1) "
+        "SELECT t.id FROM album_track_active at JOIN track t ON t.id = at.track_id "
+        "WHERE at.album_id = ?1 AND t.missing = 0 "
         "GROUP BY t.id ORDER BY COALESCE(MAX(at.disc_number), t.disc_number, 0), "
         "COALESCE(MAX(at.track_number), t.track_number, 0), t.album_id, t.path",
         album_id);

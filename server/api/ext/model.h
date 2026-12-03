@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "api/ext/router.h"
+#include "api/ext/values.h"
 
 namespace eos::api::ext {
 
@@ -41,6 +42,9 @@ std::vector<std::string> folder_album_ids(db::Connection& db, const std::string&
 std::vector<std::string> album_folder_ids(db::Connection& db, const std::string& album);
 // The arrangement a track belongs to (highest source >= min_source).
 std::optional<std::string> track_arrangement(db::Connection& db, const std::string& track, int min_source);
+
+// The first column of every row.
+std::vector<std::string> ids_of(db::Statement&& st);
 
 bool exists(db::Connection& db, const char* table, const std::string& id);
 void require_track(db::Connection& db, const std::string& id);

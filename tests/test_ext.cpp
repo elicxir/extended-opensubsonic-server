@@ -1324,3 +1324,102 @@ TEST_F(ExtTest, AdministratorsTurnSharingOnAndOff) {
   EXPECT_EQ(s->call("PATCH", "/ext/settings", json{{"shareEnabled", false}}).body["shareEnabled"], false);
   EXPECT_FALSE(api::Services(s->cfg, *s->reads, *s->writer, *s->scanner, s->key).share_enabled());
 }
+
+// A link taken off by hand keeps its tag (or estimate) row and gets an exclusion beside
+// it. Everything that reads links has to see the pair as "not linked".
+
+TEST_F(ExtTest, SongsTakenOffAVirtualAlbumCountForNothing) {
+  const auto f1 = s->track("Box/01.flac"), f2 = s->track("Box/02.flac");
+  const auto game = s->album("Game X Soundtrack");  // both songs are on it by their tags
+  test::add_flac_picture(music / "Box/01.flac", test::make_png(8, 8), "image/png");
+  test::add_flac_picture(music / "Box/02.flac", test::make_png(4, 4), "image/png");
+
+  ASSERT_EQ(s->call("PATCH", "/ext/albums/" + game + "/tracks", json{{"remove", {f1}}}).body["songCount"], 1);
+  EXPECT_EQ(s->conn->scalar_int("SELECT duration_ms FROM album WHERE id = ?", game),
+            s->conn->scalar_int("SELECT duration_ms FROM track WHERE id = ?", f2));
+  // The album's cover is its first song's: the first one still on it.
+  auto cover = s->services->artwork.album(*s->conn, game, 0);
+  ASSERT_TRUE(cover.has_value());
+  EXPECT_EQ(cover->data, test::make_png(4, 4));
+}
+
+TEST_F(ExtTest, AlbumPagesLeaveOutRemovedAndHiddenLinks) {
+  const auto field = s->track("Other/01.flac");
+  const auto game = s->album("Game X Soundtrack"), other = s->album("Other");
+  auto names = [&](const std::string& path, const char* key) {
+    std::set<std::string> out;
+    const auto body = s->get(path).body;
+    for (const auto& a : body[key]) out.insert(a["name"]);
+    return out;
+  };
+  using Names = std::set<std::string>;
+
+  // An estimate puts a song of "Other" on the virtual album.
+  s->conn->run("INSERT INTO album_track (album_id, track_id, source) VALUES (?, ?, 1)", game, field);
+  EXPECT_EQ(names("/ext/albums/" + other, "virtualAlbums"), Names{"Game X Soundtrack"});
+  EXPECT_EQ(names("/ext/albums/" + game, "parentAlbums"), (Names{"Collection Box", "Other"}));
+  // Estimates can be hidden.
+  EXPECT_EQ(names("/ext/albums/" + other + "?includeEstimated=false", "virtualAlbums"), Names{});
+  EXPECT_EQ(names("/ext/albums/" + game + "?includeEstimated=false", "parentAlbums"), Names{"Collection Box"});
+
+  // Taken off by hand: the estimate's row stays, with an exclusion beside it.
+  ASSERT_EQ(s->call("PATCH", "/ext/albums/" + game + "/tracks", json{{"remove", {field}}}).status, 200);
+  EXPECT_EQ(names("/ext/albums/" + other, "virtualAlbums"), Names{});
+  EXPECT_EQ(names("/ext/albums/" + game, "parentAlbums"), Names{"Collection Box"});
+}
+
+TEST_F(ExtTest, AWorkTakenOffASongNoLongerPairsItWithAnOriginal) {
+  // "Battle (Remix)" on another album shares only its work with "Battle".
+  test::make_flac(music / "Single/01.flac", 520,
+                  {{"TITLE", {"Battle (Remix)"}}, {"ALBUM", {"Single"}}, {"ARTIST", {"Kato"}}, {"TRACKNUMBER", {"1"}},
+                   {"COLLECTION_WORK", {"Game Y"}}});
+  s->scanner->scan(false);
+  const auto remix = s->track("Single/01.flac");
+  auto status = [&] {
+    return s->conn->scalar_text(
+        "SELECT status FROM suggestion WHERE rule = 'derivative' AND instr(payload, ?) > 0", remix);
+  };
+  EXPECT_EQ(status(), "pending");
+
+  std::string game_y = s->get("/ext/titles?query=game y").body["items"][0]["id"];
+  ASSERT_EQ(s->call("PATCH", "/ext/songs/" + remix + "/titles", json{{"remove", {game_y}}}).status, 200);
+  s->scanner->scan(true);
+  EXPECT_EQ(status(), "stale");
+}
+
+TEST_F(ExtTest, NumbersInTheQueryMustBeWholeNumbers) {
+  EXPECT_EQ(s->get("/ext/albums?limit=1").body["items"].size(), 1u);
+  EXPECT_EQ(s->get("/ext/albums?limit=100000").status, 200);  // too large is clamped, not refused
+  for (const char* bad : {"1abc", "abc", "1.5", ""})
+    EXPECT_EQ(s->get(std::string("/ext/albums?limit=") + bad).status, 400) << "limit=" << bad;
+  EXPECT_EQ(s->get("/ext/albums?offset=x").status, 400);
+  EXPECT_EQ(s->get("/ext/graph?seed=song:" + s->track("Box/01.flac") + "&depth=2x").status, 400);
+}
+
+TEST_F(ExtTest, TooManyFailedSignInsAreRefused) {
+  const std::string outside = "203.0.113.5";  // loopback and private addresses are never limited
+  auto info_with = [&](const std::string& key) {
+    api::Request r;
+    r.method = "GET";
+    r.path = "/ext/info";
+    r.peer_ip = outside;
+    r.headers["x-api-key"] = key;
+    auto resp = s->router->handle(r);
+    return std::pair(resp.status, json::parse(resp.body));
+  };
+  EXPECT_EQ(info_with(s->admin_key).first, 200);
+  for (int i = 0; i < 10; ++i) EXPECT_EQ(info_with("eos_wrong").first, 401);
+  auto [status, body] = info_with(s->admin_key);  // the right key no longer helps
+  EXPECT_EQ(status, 429);
+  EXPECT_EQ(body["error"]["code"], "too_many_requests");
+
+  // Signing in with a password from there is refused the same way.
+  api::Request login;
+  login.method = "POST";
+  login.path = "/ext/auth/login";
+  login.peer_ip = outside;
+  login.body = json{{"username", "alice"}, {"password", "pw-alice"}, {"deviceName", "phone"}}.dump();
+  EXPECT_EQ(s->router->handle(login).status, 429);
+  // Other addresses are not affected.
+  EXPECT_EQ(s->get("/ext/info").status, 200);
+}

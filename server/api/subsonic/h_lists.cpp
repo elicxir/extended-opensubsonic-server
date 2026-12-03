@@ -3,11 +3,6 @@
 #include "api/subsonic/router.h"
 
 namespace eos::api {
-namespace {
-
-
-
-}  // namespace
 
 void add_list_handlers(HandlerTable& t) {
   t.add("getAlbumList2", [](Ctx& c, Node& root) {

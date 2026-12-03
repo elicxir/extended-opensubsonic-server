@@ -16,13 +16,6 @@ namespace eos::api::ext {
 namespace {
 
 using njson = nlohmann::json;
-constexpr int kManual = 3;
-
-std::optional<std::string> opt_str(const njson& b, const char* key) {
-  if (!b.contains(key) || b[key].is_null()) return std::nullopt;
-  if (!b[key].is_string()) throw bad_request(std::string(key) + " must be a string");
-  return b[key].get<std::string>();
-}
 
 std::string req_str(const njson& b, const char* key) {
   auto v = opt_str(b, key);
@@ -46,16 +39,8 @@ std::vector<std::string> str_list(const njson& b, const char* key) {
 void set_people(db::Connection& w, const char* type, const std::string& id, const char* role,
                 const std::vector<std::string>& names) {
   w.run("DELETE FROM participant WHERE entity_type = ? AND entity_id = ? AND role = ? AND source = ?", type, id, role,
-        kManual);
-  int pos = 0;
-  for (const auto& n : names) {
-    scanner::Person p{n, "", "", ""};
-    scanner::upsert_artist(w, p);
-    w.run(
-        "INSERT OR IGNORE INTO participant (entity_type, entity_id, artist_id, role, sub_role, position, source) "
-        "VALUES (?, ?, ?, ?, '', ?, ?)",
-        type, id, scanner::artist_id(n), role, pos++, kManual);
-  }
+        kSourceManual);
+  scanner::insert_participants(w, type, id, role, scanner::people_named(names), kSourceManual);
 }
 
 // add / remove for many-to-many links that tags also write (track_title, album_folder,
@@ -65,20 +50,20 @@ void patch_links(db::Connection& w, const char* table, const char* owner_col, co
   for (const auto& t : add) {
     w.run(std::format("INSERT OR REPLACE INTO {} ({}, {}, source, excluded) VALUES (?, ?, ?, 0)", table, owner_col,
                       target_col),
-          owner, t, kManual);
+          owner, t, kSourceManual);
   }
   for (const auto& t : remove) {
     bool other = w.scalar_int(std::format("SELECT 1 FROM {} WHERE {} = ? AND {} = ? AND source <> ?", table, owner_col,
                                           target_col),
-                              owner, t, kManual)
+                              owner, t, kSourceManual)
                      .has_value();
     if (other)
       w.run(std::format("INSERT OR REPLACE INTO {} ({}, {}, source, excluded) VALUES (?, ?, ?, 1)", table, owner_col,
                         target_col),
-            owner, t, kManual);
+            owner, t, kSourceManual);
     else
       w.run(std::format("DELETE FROM {} WHERE {} = ? AND {} = ? AND source = ?", table, owner_col, target_col), owner,
-            t, kManual);
+            t, kSourceManual);
   }
 }
 
@@ -144,9 +129,8 @@ void add_write_routes(ExtRouter& r) {
               id, p["from"]["type"].get<std::string>(), p["from"]["id"].get<std::string>(),
               p["to"]["type"].get<std::string>(), p["to"]["id"].get<std::string>(), p["type"].get<std::string>(),
               opt_str(b, "subtype"),
-              b.contains("position") && b["position"].is_number_integer() ? std::optional(b["position"].get<int64_t>())
-                                                                          : std::nullopt,
-              opt_str(b, "note"), kManual, now, now);
+              int_or_none(b, "position"),
+              opt_str(b, "note"), kSourceManual, now, now);
         });
         return created(relation_json(c.db, id));
       },
@@ -169,8 +153,8 @@ void add_write_routes(ExtRouter& r) {
           if (b.contains("note")) w.run("UPDATE relation SET note = ? WHERE id = ?", opt_str(b, "note"), id);
           if (b.contains("position"))
             w.run("UPDATE relation SET position = ? WHERE id = ?",
-                  b["position"].is_number_integer() ? std::optional(b["position"].get<int64_t>()) : std::nullopt, id);
-          w.run("UPDATE relation SET source = ?, updated_at = ? WHERE id = ?", kManual, db::now_ms(), id);
+                  int_or_none(b, "position"), id);
+          w.run("UPDATE relation SET source = ?, updated_at = ? WHERE id = ?", kSourceManual, db::now_ms(), id);
         });
         return ok(relation_json(c.db, id));
       },
@@ -199,11 +183,11 @@ void add_write_routes(ExtRouter& r) {
               w.run(
                   "INSERT INTO composition (id, name, name_norm, mbz_work_id, source, created_at, updated_at) "
                   "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                  id, name, normalize(name), mbid, kManual, now, now);
+                  id, name, normalize(name), mbid, kSourceManual, now, now);
               w.run(
                   "INSERT INTO arrangement (id, composition_id, kind, is_implicit, source, created_at, updated_at) "
                   "VALUES (?, ?, 'original', 1, ?, ?, ?)",
-                  ids::random_id(), id, kManual, now, now);
+                  ids::random_id(), id, kSourceManual, now, now);
               set_people(w, "composition", id, "composer", str_list(b, "composers"));
             },
             true);
@@ -225,7 +209,7 @@ void add_write_routes(ExtRouter& r) {
                 w.run("UPDATE composition SET mbz_work_id = ? WHERE id = ?", opt_str(b, "musicBrainzWorkId"), id);
               if (b.contains("composers")) set_people(w, "composition", id, "composer", str_list(b, "composers"));
               // Edited by hand: keep it even if the tags stop referring to it.
-              w.run("UPDATE composition SET source = ?, updated_at = ? WHERE id = ?", kManual, db::now_ms(), id);
+              w.run("UPDATE composition SET source = ?, updated_at = ? WHERE id = ?", kSourceManual, db::now_ms(), id);
             },
             true);
         return ok(composition_json(c.db, id));
@@ -235,7 +219,7 @@ void add_write_routes(ExtRouter& r) {
   r.add(
       "DELETE", "/ext/compositions/{}",
       [](ExtCtx& c) {
-        if (source_of(c.db, "composition", c.args[0]) == 2) throw tag_managed("This composition comes from tags");
+        if (source_of(c.db, "composition", c.args[0]) == kSourceTag) throw tag_managed("This composition comes from tags");
         c.write([&](db::Connection& w) { w.run("DELETE FROM composition WHERE id = ?", c.args[0]); }, true);
         return no_content();
       },
@@ -255,7 +239,7 @@ void add_write_routes(ExtRouter& r) {
           w.run(
               "INSERT INTO arrangement (id, composition_id, name, kind, is_implicit, source, created_at, updated_at) "
               "VALUES (?, ?, ?, ?, 0, ?, ?, ?)",
-              id, comp, name, kind, kManual, now, now);
+              id, comp, name, kind, kSourceManual, now, now);
           set_people(w, "arrangement", id, "arranger", str_list(b, "arrangers"));
         });
         return created(arrangement_json(c.db, id));
@@ -272,7 +256,7 @@ void add_write_routes(ExtRouter& r) {
           if (b.contains("name")) w.run("UPDATE arrangement SET name = ? WHERE id = ?", opt_str(b, "name"), id);
           if (auto kind = opt_str(b, "kind")) w.run("UPDATE arrangement SET kind = ? WHERE id = ?", *kind, id);
           if (b.contains("arrangers")) set_people(w, "arrangement", id, "arranger", str_list(b, "arrangers"));
-          w.run("UPDATE arrangement SET source = ?, updated_at = ? WHERE id = ?", kManual, db::now_ms(), id);
+          w.run("UPDATE arrangement SET source = ?, updated_at = ? WHERE id = ?", kSourceManual, db::now_ms(), id);
         });
         return ok(arrangement_json(c.db, id));
       },
@@ -281,7 +265,7 @@ void add_write_routes(ExtRouter& r) {
   r.add(
       "DELETE", "/ext/arrangements/{}",
       [](ExtCtx& c) {
-        if (source_of(c.db, "arrangement", c.args[0]) == 2) throw tag_managed("This arrangement comes from tags");
+        if (source_of(c.db, "arrangement", c.args[0]) == kSourceTag) throw tag_managed("This arrangement comes from tags");
         c.write([&](db::Connection& w) { w.run("DELETE FROM arrangement WHERE id = ?", c.args[0]); });
         return no_content();
       },
@@ -296,7 +280,7 @@ void add_write_routes(ExtRouter& r) {
         if (!exists(c.db, "arrangement", arrangement)) throw not_found("Arrangement not found");
         c.write([&](db::Connection& w) {
           w.run("INSERT OR REPLACE INTO track_arrangement (track_id, arrangement_id, source) VALUES (?, ?, ?)", id,
-                arrangement, kManual);
+                arrangement, kSourceManual);
         });
         return ok(songs(c, {id})[0]);
       },
@@ -307,7 +291,7 @@ void add_write_routes(ExtRouter& r) {
       [](ExtCtx& c) {
         require_track(c.db, c.args[0]);
         c.write([&](db::Connection& w) {
-          w.run("DELETE FROM track_arrangement WHERE track_id = ? AND source = ?", c.args[0], kManual);
+          w.run("DELETE FROM track_arrangement WHERE track_id = ? AND source = ?", c.args[0], kSourceManual);
         });
         return ok(songs(c, {c.args[0]})[0]);
       },
@@ -362,9 +346,8 @@ void add_write_routes(ExtRouter& r) {
                   "INSERT INTO title (id, name, sort_name, name_norm, kind, year, source, created_at, updated_at) "
                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                   id, name, opt_str(b, "sortName"), normalize(name), opt_str(b, "kind"),
-                  b.contains("year") && b["year"].is_number_integer() ? std::optional(b["year"].get<int64_t>())
-                                                                      : std::nullopt,
-                  kManual, now, now);
+                  int_or_none(b, "year"),
+                  kSourceManual, now, now);
             },
             true);
         return created(title_json(c.db, id));
@@ -388,8 +371,8 @@ void add_write_routes(ExtRouter& r) {
               if (b.contains("kind")) w.run("UPDATE title SET kind = ? WHERE id = ?", opt_str(b, "kind"), id);
               if (b.contains("year"))
                 w.run("UPDATE title SET year = ? WHERE id = ?",
-                      b["year"].is_number_integer() ? std::optional(b["year"].get<int64_t>()) : std::nullopt, id);
-              w.run("UPDATE title SET source = ?, updated_at = ? WHERE id = ?", kManual, db::now_ms(), id);
+                      int_or_none(b, "year"), id);
+              w.run("UPDATE title SET source = ?, updated_at = ? WHERE id = ?", kSourceManual, db::now_ms(), id);
             },
             true);
         return ok(title_json(c.db, id));
@@ -399,7 +382,7 @@ void add_write_routes(ExtRouter& r) {
   r.add(
       "DELETE", "/ext/titles/{}",
       [](ExtCtx& c) {
-        if (source_of(c.db, "title", c.args[0]) == 2) throw tag_managed("This work comes from tags");
+        if (source_of(c.db, "title", c.args[0]) == kSourceTag) throw tag_managed("This work comes from tags");
         c.write([&](db::Connection& w) { w.run("DELETE FROM title WHERE id = ?", c.args[0]); }, true);
         return no_content();
       },
@@ -437,10 +420,8 @@ void add_write_routes(ExtRouter& r) {
         c.write([&](db::Connection& w) {
           w.run("INSERT INTO folder (id, parent_id, name, path_key, sort_order, source) VALUES (?, ?, ?, ?, ?, ?)", id,
                 parent, name, key,
-                b.contains("sortOrder") && b["sortOrder"].is_number_integer()
-                    ? std::optional(b["sortOrder"].get<int64_t>())
-                    : std::nullopt,
-                kManual);
+                int_or_none(b, "sortOrder"),
+                kSourceManual);
         });
         return created(folder_json(c.db, id));
       },
@@ -452,12 +433,12 @@ void add_write_routes(ExtRouter& r) {
         const auto& id = c.args[0];
         auto source = source_of(c.db, "folder", id);
         auto b = c.body();
-        if (source == 2 && (b.contains("name") || b.contains("parentId")))
+        if (source == kSourceTag && (b.contains("name") || b.contains("parentId")))
           throw tag_managed("This folder comes from tags; only sortOrder can change");
         c.write([&](db::Connection& w) {
           if (b.contains("sortOrder"))
             w.run("UPDATE folder SET sort_order = ? WHERE id = ?",
-                  b["sortOrder"].is_number_integer() ? std::optional(b["sortOrder"].get<int64_t>()) : std::nullopt, id);
+                  int_or_none(b, "sortOrder"), id);
           if (auto name = opt_str(b, "name")) w.run("UPDATE folder SET name = ? WHERE id = ?", *name, id);
           if (b.contains("parentId")) {
             auto parent = opt_str(b, "parentId");
@@ -474,7 +455,7 @@ void add_write_routes(ExtRouter& r) {
   r.add(
       "DELETE", "/ext/folders/{}",
       [](ExtCtx& c) {
-        if (source_of(c.db, "folder", c.args[0]) == 2) throw tag_managed("This folder comes from tags");
+        if (source_of(c.db, "folder", c.args[0]) == kSourceTag) throw tag_managed("This folder comes from tags");
         c.write([&](db::Connection& w) { w.run("DELETE FROM folder WHERE id = ?", c.args[0]); });
         return no_content();
       },
@@ -510,20 +491,15 @@ void add_write_routes(ExtRouter& r) {
               w.run(
                   "INSERT INTO album (id, pid, library_id, name, sort_name, display_artist, kind, source, created_at, "
                   "updated_at) VALUES (?, ?, ?, ?, ?, ?, 'virtual', ?, ?, ?)",
-                  id, id, lib, name, opt_str(b, "sortName"), opt_str(b, "albumArtist"), kManual, now, now);
-              if (auto artist = opt_str(b, "albumArtist")) {
-                scanner::Person p{*artist, "", "", ""};
-                scanner::upsert_artist(w, p);
-                w.run(
-                    "INSERT INTO participant (entity_type, entity_id, artist_id, role, sub_role, position, source) "
-                    "VALUES ('album', ?, ?, 'albumartist', '', 0, ?)",
-                    id, scanner::artist_id(*artist), kManual);
-              }
+                  id, id, lib, name, opt_str(b, "sortName"), opt_str(b, "albumArtist"), kSourceManual, now, now);
+              if (auto artist = opt_str(b, "albumArtist"))
+                scanner::insert_participants(w, "album", id, "albumartist", scanner::people_named({*artist}),
+                                             kSourceManual);
               int64_t n = 0;
               for (const auto& t : tracks)
                 w.run(
                     "INSERT OR REPLACE INTO album_track (album_id, track_id, track_number, source) VALUES (?, ?, ?, ?)",
-                    id, t, ++n, kManual);
+                    id, t, ++n, kSourceManual);
               scanner::finish_custom(w, now);
             },
             true);
@@ -574,15 +550,8 @@ void add_write_routes(ExtRouter& r) {
             std::string shown;
             for (const auto& n : names) shown += (shown.empty() ? "" : " / ") + n;
             w.run("DELETE FROM participant WHERE entity_type = 'album' AND entity_id = ? AND role = 'albumartist'", id);
-            int64_t pos = 0;
-            for (const auto& n : names) {
-              scanner::Person p{n, "", "", ""};
-              if (!w.scalar_int("SELECT 1 FROM artist WHERE id = ?", scanner::artist_id(n))) scanner::upsert_artist(w, p);
-              w.run(
-                  "INSERT OR IGNORE INTO participant (entity_type, entity_id, artist_id, role, sub_role, position, source) "
-                  "VALUES ('album', ?, ?, 'albumartist', '', ?, ?)",
-                  id, scanner::artist_id(n), pos++, kManual);
-            }
+            scanner::insert_participants(w, "album", id, "albumartist", scanner::people_named(names), kSourceManual,
+                                         std::nullopt, scanner::KnownArtist::keep);
             w.run("UPDATE album SET display_artist = ? WHERE id = ?", shown.empty() ? std::optional<std::string>() : shown, id);
           }
           w.run("UPDATE album SET updated_at = ? WHERE id = ?", db::now_ms(), id);
@@ -601,7 +570,7 @@ void add_write_routes(ExtRouter& r) {
         st.bind(1, id);
         if (!st.step()) throw not_found("Album not found");
         if (st.text(0) == "physical") throw tag_managed("Physical albums come from the music files");
-        if (st.int64(1) == 2) throw tag_managed("This virtual album comes from tags");
+        if (st.int64(1) == kSourceTag) throw tag_managed("This virtual album comes from tags");
         c.write([&](db::Connection& w) { w.run("DELETE FROM album WHERE id = ?", id); }, true);
         return no_content();
       },
@@ -637,7 +606,7 @@ void add_write_routes(ExtRouter& r) {
           patch_links(w, "album_track", "album_id", id, "track_id", ids, remove);
           for (const auto& a : add)
             w.run("UPDATE album_track SET disc_number = ?, track_number = ? WHERE album_id = ? AND track_id = ? AND source = ?",
-                  a.disc, a.track, id, a.id, kManual);
+                  a.disc, a.track, id, a.id, kSourceManual);
           scanner::finish_custom(w, db::now_ms());
         });
         auto list = albums(c, {id});

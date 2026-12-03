@@ -80,10 +80,8 @@ std::vector<Node> artist_index(Ctx& c, const char* artist_elem) {
 
 constexpr const char* kUnfiled = "fo-unfiled";
 constexpr const char* kUnfiledName = "（未分類）";
-// The album `al` is in a folder (af): a tag/manual row not cancelled by an excluded row.
-constexpr const char* kAlbumFolders =
-    "SELECT 1 FROM album_folder af WHERE af.album_id = al.id AND af.excluded = 0 AND NOT EXISTS ("
-    "SELECT 1 FROM album_folder x WHERE x.album_id = af.album_id AND x.folder_id = af.folder_id AND x.excluded = 1)";
+// The album `al` is in a folder (af).
+constexpr const char* kAlbumFolders = "SELECT 1 FROM album_folder_active af WHERE af.album_id = al.id";
 
 // A directory child (Child with isDir=true) for an album, made from its AlbumID3.
 Node album_as_child(const Node& album, const std::string& parent) {
@@ -217,10 +215,7 @@ void add_browse_handlers(HandlerTable& t) {
     } else if (auto album = loader.album(id)) {
       dir.set("id", id).set("name", std::get<std::string>(*album->get("name")));
       auto folder = c.db.scalar_text(
-          "SELECT af.folder_id FROM album_folder af WHERE af.album_id = ? AND af.excluded = 0 AND NOT EXISTS ("
-          "SELECT 1 FROM album_folder x WHERE x.album_id = af.album_id AND x.folder_id = af.folder_id "
-          "AND x.excluded = 1) LIMIT 1",
-          id);
+          "SELECT af.folder_id FROM album_folder_active af WHERE af.album_id = ? LIMIT 1", id);
       if (folder)
         dir.set("parent", "fo-" + *folder);
       else if (auto artist = album->get("artistId"))

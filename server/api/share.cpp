@@ -277,13 +277,9 @@ Response SharePage::handle(const Request& req) {
     return r;
   }
   if (parts[2] == "cover") {
-    int size = 360;
-    if (auto v = req.param("size")) {
-      try {
-        size = std::clamp(std::stoi(*v), 32, 1200);
-      } catch (const std::exception&) {
-      }
-    }
+    int size = 360;  // also for a size that is not a number
+    if (auto v = req.param("size"))
+      if (auto n = parse_int(*v)) size = static_cast<int>(std::clamp<int64_t>(*n, 32, 1200));
     auto img = svc_.artwork.track(db, track_id, size);
     if (!img) return not_found();
     Response r;

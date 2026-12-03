@@ -127,10 +127,8 @@ int64_t run_rules(db::Connection& c, const Config& cfg) {
   {
     // Effective people per track and role (highest source wins).
     auto st = c.prepare(
-        "SELECT p.entity_id, p.role, a.name FROM participant p JOIN artist a ON a.id = p.artist_id "
-        "WHERE p.entity_type = 'track' AND p.role IN ('composer', 'arranger', 'performer') AND p.source = ("
-        "  SELECT MAX(source) FROM participant q WHERE q.entity_type = 'track' "
-        "  AND q.entity_id = p.entity_id AND q.role = p.role)");
+        "SELECT p.entity_id, p.role, a.name FROM participant_eff p JOIN artist a ON a.id = p.artist_id "
+        "WHERE p.entity_type = 'track' AND p.role IN ('composer', 'arranger', 'performer')");
     while (st.step()) {
       auto it = by_id.find(st.text(0));
       if (it == by_id.end()) continue;
@@ -146,7 +144,7 @@ int64_t run_rules(db::Connection& c, const Config& cfg) {
     }
   }
   {
-    auto st = c.prepare("SELECT track_id, title_id FROM track_title WHERE excluded = 0");
+    auto st = c.prepare("SELECT track_id, title_id FROM track_title_active");
     while (st.step())
       if (auto it = by_id.find(st.text(0)); it != by_id.end()) tracks[it->second].titles.insert(st.text(1));
   }

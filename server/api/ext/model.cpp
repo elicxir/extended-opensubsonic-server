@@ -5,23 +5,16 @@
 #include <unordered_map>
 
 #include "api/subsonic/builders.h"
+#include "core/source.h"
 
 namespace eos::api::ext {
 namespace {
 
-std::vector<std::string> collect(db::Statement&& st) {
-  std::vector<std::string> out;
-  while (st.step()) out.push_back(st.text(0));
-  return out;
-}
-
 json people(db::Connection& db, const char* type, const std::string& id, const char* role) {
   json out = json::array();
   auto st = db.prepare(
-      "SELECT a.id, a.name, p.source FROM participant p JOIN artist a ON a.id = p.artist_id "
-      "WHERE p.entity_type = ? AND p.entity_id = ? AND p.role = ? AND p.source = ("
-      "  SELECT MAX(source) FROM participant q WHERE q.entity_type = p.entity_type "
-      "  AND q.entity_id = p.entity_id AND q.role = p.role) ORDER BY p.position");
+      "SELECT a.id, a.name, p.source FROM participant_eff p JOIN artist a ON a.id = p.artist_id "
+      "WHERE p.entity_type = ? AND p.entity_id = ? AND p.role = ? ORDER BY p.position");
   st.bind_all(type, id, role);
   while (st.step()) out.push_back({{"id", st.text(0)}, {"name", st.text(1)}});
   return out;
@@ -29,15 +22,21 @@ json people(db::Connection& db, const char* type, const std::string& id, const c
 
 }  // namespace
 
+std::vector<std::string> ids_of(db::Statement&& st) {
+  std::vector<std::string> out;
+  while (st.step()) out.push_back(st.text(0));
+  return out;
+}
+
 std::string provenance(int64_t source, const std::optional<std::string>& method) {
-  if (source >= 3) return "manual";
-  if (source == 2) return "tag";
+  if (source >= kSourceManual) return "manual";
+  if (source == kSourceTag) return "tag";
   return method.value_or("rule");
 }
 
 std::optional<std::string> origin_of(int64_t source, const std::optional<std::string>& origin) {
-  if (source >= 3) return "manual";
-  if (source == 2) return "tag";
+  if (source >= kSourceManual) return "manual";
+  if (source == kSourceTag) return "tag";
   return origin;
 }
 
@@ -46,11 +45,12 @@ bool valid_origin(const std::string& origin) {
 }
 
 json prov_fields(int64_t source, const std::optional<std::string>& method, const db::Statement& st, int col) {
+  const bool estimate = source == kSourceEstimate;
   json j = {{"provenance", provenance(source, method)}};
-  if (source == 1 && !st.is_null(col)) j["confidence"] = st.real(col);
-  if (source == 1 && !st.is_null(col + 1)) j["rule"] = st.text(col + 1);
+  if (estimate && !st.is_null(col)) j["confidence"] = st.real(col);
+  if (estimate && !st.is_null(col + 1)) j["rule"] = st.text(col + 1);
   if (auto o = origin_of(source, st.opt_text(col + 2))) j["origin"] = *o;
-  if (source == 1 && !st.is_null(col + 3)) j["originRef"] = st.text(col + 3);
+  if (estimate && !st.is_null(col + 3)) j["originRef"] = st.text(col + 3);
   return j;
 }
 
@@ -70,50 +70,41 @@ int64_t source_of(db::Connection& db, const char* table, const std::string& id) 
 
 std::vector<std::string> track_title_ids(db::Connection& db, const std::string& track, int min_source) {
   auto st = db.prepare(
-      "SELECT DISTINCT tt.title_id FROM track_title tt WHERE tt.track_id = ? AND tt.excluded = 0 "
-      "AND tt.source >= ? AND NOT EXISTS (SELECT 1 FROM track_title x WHERE x.track_id = tt.track_id "
-      "AND x.title_id = tt.title_id AND x.excluded = 1) ORDER BY tt.title_id");
+      "SELECT DISTINCT tt.title_id FROM track_title_active tt WHERE tt.track_id = ? AND tt.source >= ? "
+      "ORDER BY tt.title_id");
   st.bind_all(track, min_source);
-  return collect(std::move(st));
+  return ids_of(std::move(st));
 }
 
 std::vector<std::string> title_track_ids(db::Connection& db, const std::string& title, int min_source) {
   auto st = db.prepare(
-      "SELECT DISTINCT t.id FROM track_title tt JOIN track t ON t.id = tt.track_id "
+      "SELECT DISTINCT t.id FROM track_title_active tt JOIN track t ON t.id = tt.track_id "
       "JOIN album al ON al.id = t.album_id "
-      "WHERE tt.title_id = ? AND tt.excluded = 0 AND tt.source >= ? AND t.missing = 0 AND NOT EXISTS ("
-      "  SELECT 1 FROM track_title x WHERE x.track_id = tt.track_id AND x.title_id = tt.title_id "
-      "  AND x.excluded = 1) "
+      "WHERE tt.title_id = ? AND tt.source >= ? AND t.missing = 0 "
       "ORDER BY COALESCE(al.release_date, ''), al.name, COALESCE(t.disc_number, 0), "
       "COALESCE(t.track_number, 0), t.path");
   st.bind_all(title, min_source);
-  return collect(std::move(st));
+  return ids_of(std::move(st));
 }
 
 std::vector<std::string> folder_album_ids(db::Connection& db, const std::string& folder) {
   auto st = db.prepare(
-      "SELECT DISTINCT af.album_id FROM album_folder af JOIN album al ON al.id = af.album_id "
-      "WHERE af.folder_id = ? AND af.excluded = 0 AND al.missing = 0 AND NOT EXISTS ("
-      "  SELECT 1 FROM album_folder x WHERE x.album_id = af.album_id AND x.folder_id = af.folder_id "
-      "  AND x.excluded = 1) ORDER BY COALESCE(al.year, 0), COALESCE(al.sort_name, al.name)");
+      "SELECT DISTINCT af.album_id FROM album_folder_active af JOIN album al ON al.id = af.album_id "
+      "WHERE af.folder_id = ? AND al.missing = 0 ORDER BY COALESCE(al.year, 0), COALESCE(al.sort_name, al.name)");
   st.bind(1, folder);
-  return collect(std::move(st));
+  return ids_of(std::move(st));
 }
 
 std::vector<std::string> album_folder_ids(db::Connection& db, const std::string& album) {
   auto st = db.prepare(
-      "SELECT DISTINCT af.folder_id FROM album_folder af WHERE af.album_id = ? AND af.excluded = 0 "
-      "AND NOT EXISTS (SELECT 1 FROM album_folder x WHERE x.album_id = af.album_id "
-      "AND x.folder_id = af.folder_id AND x.excluded = 1) ORDER BY af.folder_id");
+      "SELECT DISTINCT af.folder_id FROM album_folder_active af WHERE af.album_id = ? ORDER BY af.folder_id");
   st.bind(1, album);
-  return collect(std::move(st));
+  return ids_of(std::move(st));
 }
 
 std::optional<std::string> track_arrangement(db::Connection& db, const std::string& track, int min_source) {
-  return db.scalar_text(
-      "SELECT arrangement_id FROM track_arrangement WHERE track_id = ? AND source >= ? "
-      "ORDER BY source DESC LIMIT 1",
-      track, min_source);
+  return db.scalar_text("SELECT arrangement_id FROM track_arrangement_eff WHERE track_id = ? AND source >= ?", track,
+                        min_source);
 }
 
 json songs(ExtCtx& c, const std::vector<std::string>& ids) {
@@ -133,30 +124,24 @@ json songs(ExtCtx& c, const std::vector<std::string>& ids) {
   {
     auto st = c.db.prepare(
         "SELECT ta.track_id, ta.arrangement_id, a.composition_id, ta.source, s.method "
-        "FROM track_arrangement ta JOIN arrangement a ON a.id = ta.arrangement_id "
+        "FROM track_arrangement_eff ta JOIN arrangement a ON a.id = ta.arrangement_id "
         "LEFT JOIN suggestion s ON s.id = ta.suggestion_id "
-        "WHERE ta.track_id IN (SELECT value FROM json_each(?1)) AND ta.source >= ?2 "
-        "AND ta.source = (SELECT MAX(source) FROM track_arrangement x WHERE x.track_id = ta.track_id "
-        "AND x.source >= ?2)");
+        "WHERE ta.track_id IN (SELECT value FROM json_each(?1)) AND ta.source >= ?2");
     st.bind_all(js, min);
     while (st.step())
       extra[st.text(0)] = {st.text(1), st.text(2), provenance(st.int64(3), st.opt_text(4)), {}, {}, {}, {}};
   }
   {
     auto st = c.db.prepare(
-        "SELECT DISTINCT tt.track_id, tt.title_id FROM track_title tt "
-        "WHERE tt.track_id IN (SELECT value FROM json_each(?1)) AND tt.excluded = 0 AND tt.source >= ?2 "
-        "AND NOT EXISTS (SELECT 1 FROM track_title x WHERE x.track_id = tt.track_id "
-        "AND x.title_id = tt.title_id AND x.excluded = 1) ORDER BY 1, 2");
+        "SELECT DISTINCT tt.track_id, tt.title_id FROM track_title_active tt "
+        "WHERE tt.track_id IN (SELECT value FROM json_each(?1)) AND tt.source >= ?2 ORDER BY 1, 2");
     st.bind_all(js, min);
     while (st.step()) extra[st.text(0)].titles.push_back(st.text(1));
   }
   {
     auto st = c.db.prepare(
-        "SELECT DISTINCT at.track_id, at.album_id FROM album_track at "
-        "WHERE at.track_id IN (SELECT value FROM json_each(?1)) AND at.excluded = 0 AND at.source >= ?2 "
-        "AND NOT EXISTS (SELECT 1 FROM album_track x WHERE x.track_id = at.track_id "
-        "AND x.album_id = at.album_id AND x.excluded = 1) ORDER BY 1, 2");
+        "SELECT DISTINCT at.track_id, at.album_id FROM album_track_active at "
+        "WHERE at.track_id IN (SELECT value FROM json_each(?1)) AND at.source >= ?2 ORDER BY 1, 2");
     st.bind_all(js, min);
     while (st.step()) extra[st.text(0)].virtual_albums.push_back(st.text(1));
   }
@@ -178,11 +163,10 @@ json songs(ExtCtx& c, const std::vector<std::string>& ids) {
       if (!e.composition.empty()) comps.push_back(e.composition);
     if (!comps.empty()) {
       auto st = c.db.prepare(
-          "SELECT a.composition_id, COUNT(*) FROM track_arrangement ta "
+          "SELECT a.composition_id, COUNT(*) FROM track_arrangement_eff ta "
           "JOIN arrangement a ON a.id = ta.arrangement_id JOIN track t ON t.id = ta.track_id AND t.missing = 0 "
           "WHERE a.composition_id IN (SELECT value FROM json_each(?1)) AND ta.source >= ?2 "
-          "AND ta.source = (SELECT MAX(source) FROM track_arrangement x WHERE x.track_id = ta.track_id "
-          "AND x.source >= ?2) GROUP BY a.composition_id");
+          "GROUP BY a.composition_id");
       st.bind_all(json_ids(comps), min);
       while (st.step()) composition_songs[st.text(0)] = st.int64(1);
     }
@@ -230,9 +214,9 @@ json title_json(db::Connection& db, const std::string& id) {
   if (!st.step()) throw not_found("Title not found");
   return {{"id", st.text(0)},
           {"name", st.text(1)},
-          {"sortName", st.opt_text(2) ? json(*st.opt_text(2)) : json(nullptr)},
-          {"kind", st.opt_text(3) ? json(*st.opt_text(3)) : json(nullptr)},
-          {"year", st.opt_int64(4) ? json(*st.opt_int64(4)) : json(nullptr)},
+          {"sortName", nullable(st.opt_text(2))},
+          {"kind", nullable(st.opt_text(3))},
+          {"year", nullable(st.opt_int64(4))},
           {"provenance", provenance(st.int64(5), std::nullopt)}};
 }
 
@@ -244,7 +228,7 @@ json composition_json(db::Connection& db, const std::string& id) {
   if (!st.step()) throw not_found("Composition not found");
   return {{"id", st.text(0)},
           {"name", st.text(1)},
-          {"musicBrainzWorkId", st.opt_text(2) ? json(*st.opt_text(2)) : json(nullptr)},
+          {"musicBrainzWorkId", nullable(st.opt_text(2))},
           {"composers", people(db, "composition", id, "composer")},
           {"provenance", provenance(st.int64(3), st.opt_text(4))}};
 }
@@ -257,7 +241,7 @@ json arrangement_json(db::Connection& db, const std::string& id) {
   if (!st.step()) throw not_found("Arrangement not found");
   return {{"id", st.text(0)},
           {"compositionId", st.text(1)},
-          {"name", st.opt_text(2) ? json(*st.opt_text(2)) : json(nullptr)},
+          {"name", nullable(st.opt_text(2))},
           {"kind", st.text(3)},
           {"isImplicit", st.int64(4) != 0},
           {"arrangers", people(db, "arrangement", id, "arranger")},
@@ -275,11 +259,11 @@ json relation_json(db::Connection& db, const std::string& id, const std::string&
             {"from", {{"type", st.text(1)}, {"id", st.text(2)}}},
             {"to", {{"type", st.text(3)}, {"id", st.text(4)}}},
             {"type", st.text(5)},
-            {"subtype", st.opt_text(6) ? json(*st.opt_text(6)) : json(nullptr)},
-            {"position", st.opt_int64(7) ? json(*st.opt_int64(7)) : json(nullptr)},
-            {"note", st.opt_text(8) ? json(*st.opt_text(8)) : json(nullptr)},
+            {"subtype", nullable(st.opt_text(6))},
+            {"position", nullable(st.opt_int64(7))},
+            {"note", nullable(st.opt_text(8))},
             {"provenance", provenance(st.int64(9), st.opt_text(10))}};
-  if (st.int64(9) == 1 && !st.is_null(11)) j["confidence"] = st.real(11);
+  if (st.int64(9) == kSourceEstimate && !st.is_null(11)) j["confidence"] = st.real(11);
   if (!seen_from.empty()) j["direction"] = st.text(2) == seen_from ? "out" : "in";
   return j;
 }
@@ -292,8 +276,8 @@ json folder_json(db::Connection& db, const std::string& id) {
   if (!st.step()) throw not_found("Folder not found");
   return {{"id", st.text(0)},
           {"name", st.text(1)},
-          {"parentId", st.opt_text(2) ? json(*st.opt_text(2)) : json(nullptr)},
-          {"sortOrder", st.opt_int64(3) ? json(*st.opt_int64(3)) : json(nullptr)},
+          {"parentId", nullable(st.opt_text(2))},
+          {"sortOrder", nullable(st.opt_int64(3))},
           {"albumCount", static_cast<int64_t>(folder_album_ids(db, id).size())},
           {"childCount", st.int64(5)},
           {"provenance", provenance(st.int64(4), std::nullopt)}};

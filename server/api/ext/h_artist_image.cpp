@@ -32,11 +32,10 @@ void require_artist(db::Connection& db, const std::string& id) {
   if (!exists(db, "artist", id)) throw not_found("Artist not found: " + id);
 }
 
+// A text field of the body; an empty string is the same as leaving it out.
 std::optional<std::string> opt_text_field(const njson& b, const char* key) {
-  if (!b.contains(key) || b[key].is_null()) return std::nullopt;
-  if (!b[key].is_string()) throw bad_request(std::string(key) + " must be a string");
-  auto v = b[key].get<std::string>();
-  return v.empty() ? std::nullopt : std::optional(std::move(v));
+  auto v = opt_str(b, key);
+  return v && v->empty() ? std::nullopt : v;
 }
 
 json image_json(db::Connection& db, const std::string& artist) {
@@ -44,14 +43,13 @@ json image_json(db::Connection& db, const std::string& artist) {
       "SELECT mime, LENGTH(data), source_url, license, credit, updated_at FROM artist_image WHERE artist_id = ?");
   st.bind(1, artist);
   if (!st.step()) throw not_found("This artist has no picture");
-  auto text_or_null = [&](int col) { return st.is_null(col) ? json(nullptr) : json(st.text(col)); };
   return {{"artistId", artist},
           {"coverArt", artist_cover_id(artist, st.int64(5))},
           {"mime", st.text(0)},
           {"size", st.int64(1)},
-          {"sourceUrl", text_or_null(2)},
-          {"license", text_or_null(3)},
-          {"credit", text_or_null(4)},
+          {"sourceUrl", nullable(st.opt_text(2))},
+          {"license", nullable(st.opt_text(3))},
+          {"credit", nullable(st.opt_text(4))},
           {"updated", iso_time(st.int64(5))}};
 }
 
@@ -74,8 +72,8 @@ json artist_rows(db::Connection& db, const std::string* only) {
   while (st.step()) {
     json j = {{"id", st.text(0)},
               {"name", st.text(1)},
-              {"sortName", st.is_null(2) ? json(nullptr) : json(st.text(2))},
-              {"musicBrainzId", st.is_null(3) ? json(nullptr) : json(st.text(3))},
+              {"sortName", nullable(st.opt_text(2))},
+              {"musicBrainzId", nullable(st.opt_text(3))},
               {"roles", json::parse(st.text(5), nullptr, false)},
               {"albumCount", st.int64(6)},
               {"songCount", st.int64(7)}};
@@ -123,27 +121,21 @@ void add_artist_image_routes(ExtRouter& r) {
     // composition for a role are the ones that count (a manual credit replaces the tag's).
     std::vector<std::pair<std::string, std::vector<std::string>>> by_role;
     {
-      static const char* strongest =
-          " AND p.source = (SELECT MAX(q.source) FROM participant q WHERE q.entity_type = p.entity_type "
-          "AND q.entity_id = p.entity_id AND q.role = p.role)";
-      static const char* effective =
-          " AND ta.source >= ?2 AND ta.source = (SELECT MAX(x.source) FROM track_arrangement x "
-          "WHERE x.track_id = ta.track_id AND x.source >= ?2)";
-      auto st = c.db.prepare(std::string(
+      auto st = c.db.prepare(
           "WITH credited(role, track_id) AS ("
-          "  SELECT p.role, p.entity_id FROM participant p "
-          "  WHERE p.entity_type = 'track' AND p.artist_id = ?1") + strongest +
+          "  SELECT p.role, p.entity_id FROM participant_eff p "
+          "  WHERE p.entity_type = 'track' AND p.artist_id = ?1 "
           "  UNION "
-          "  SELECT 'composer', ta.track_id FROM participant p "
+          "  SELECT 'composer', ta.track_id FROM participant_eff p "
           "  JOIN arrangement a ON a.composition_id = p.entity_id "
-          "  JOIN track_arrangement ta ON ta.arrangement_id = a.id "
-          "  WHERE p.entity_type = 'composition' AND p.role = 'composer' AND p.artist_id = ?1 AND p.source >= ?2" +
-          strongest + effective +
+          "  JOIN track_arrangement_eff ta ON ta.arrangement_id = a.id "
+          "  WHERE p.entity_type = 'composition' AND p.role = 'composer' AND p.artist_id = ?1 AND p.source >= ?2 "
+          "  AND ta.source >= ?2 "
           "  UNION "
-          "  SELECT 'arranger', ta.track_id FROM participant p "
-          "  JOIN track_arrangement ta ON ta.arrangement_id = p.entity_id "
-          "  WHERE p.entity_type = 'arrangement' AND p.role = 'arranger' AND p.artist_id = ?1 AND p.source >= ?2" +
-          strongest + effective +
+          "  SELECT 'arranger', ta.track_id FROM participant_eff p "
+          "  JOIN track_arrangement_eff ta ON ta.arrangement_id = p.entity_id "
+          "  WHERE p.entity_type = 'arrangement' AND p.role = 'arranger' AND p.artist_id = ?1 AND p.source >= ?2 "
+          "  AND ta.source >= ?2"
           ") SELECT c.role, t.id FROM credited c JOIN track t ON t.id = c.track_id AND t.missing = 0 "
           "JOIN album al ON al.id = t.album_id "
           "ORDER BY c.role, COALESCE(al.release_date, ''), al.name, COALESCE(t.disc_number, 0), "

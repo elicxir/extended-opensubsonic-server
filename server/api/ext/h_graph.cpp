@@ -54,7 +54,7 @@ using Origins = std::optional<std::set<std::string>>;
 class Graph {
  public:
   Graph(ExtCtx& c, Include inc, std::set<std::string> roles, Similar sim, Origins origins)
-      : c_(c), db_(c.db), inc_(inc), roles_(std::move(roles)), sim_(std::move(sim)), origins_(std::move(origins)),
+      : db_(c.db), inc_(inc), roles_(std::move(roles)), sim_(std::move(sim)), origins_(std::move(origins)),
         min_(c.min_source()) {}
 
   // Every edge touching `node` (cached). Strong kinds first, so that they win the
@@ -121,12 +121,11 @@ class Graph {
     auto st = db_.prepare(std::string(
         "SELECT ta.track_id, a.composition_id, a.id, a.name, a.kind, a.is_implicit, ta.source, s.method, s.score, s.rule, "
         "ta.origin, ta.origin_ref "
-        "FROM track_arrangement ta JOIN arrangement a ON a.id = ta.arrangement_id "
+        "FROM track_arrangement_eff ta JOIN arrangement a ON a.id = ta.arrangement_id "
         "JOIN track t ON t.id = ta.track_id AND t.missing = 0 "
         "JOIN album al ON al.id = t.album_id "
         "LEFT JOIN suggestion s ON s.id = ta.suggestion_id "
-        "WHERE ta.source >= ?2 AND ta.source = (SELECT MAX(source) FROM track_arrangement x "
-        "  WHERE x.track_id = ta.track_id AND x.source >= ?2) AND ") + where +
+        "WHERE ta.source >= ?2 AND ") + where +
         " ORDER BY a.is_implicit DESC, COALESCE(a.name, ''), COALESCE(al.release_date, ''), al.name, "
         "COALESCE(t.disc_number, 0), COALESCE(t.track_number, 0)");
     st.bind_all(id, min_);
@@ -134,7 +133,7 @@ class Graph {
       auto from = node_id("song", st.text(0)), to = node_id("composition", st.text(1));
       json j = {{"type", "performance"},
                 {"arrangementId", st.text(2)},
-                {"arrangementName", st.opt_text(3) ? json(*st.opt_text(3)) : json(nullptr)},
+                {"arrangementName", nullable(st.opt_text(3))},
                 {"arrangementKind", st.text(4)},
                 {"isOriginal", st.int64(5) != 0}};
       j.update(prov_fields(st.int64(6), st.opt_text(7), st, 8));
@@ -163,9 +162,9 @@ class Graph {
       json j = {{"type", st.text(5)},
                 {"directed", true},
                 {"relationId", st.text(0)},
-                {"subtype", st.opt_text(6) ? json(*st.opt_text(6)) : json(nullptr)},
-                {"position", st.opt_int64(7) ? json(*st.opt_int64(7)) : json(nullptr)},
-                {"note", st.opt_text(8) ? json(*st.opt_text(8)) : json(nullptr)}};
+                {"subtype", nullable(st.opt_text(6))},
+                {"position", nullable(st.opt_int64(7))},
+                {"note", nullable(st.opt_text(8))}};
       j.update(prov_fields(st.int64(9), st.opt_text(10), st, 11));
       add(out, "relation|" + st.text(0), from, to, std::move(j));
     }
@@ -175,11 +174,10 @@ class Graph {
   void titles(std::vector<Edge>& out, const char* where, const std::string& id) {
     auto st = db_.prepare(std::string(
         "SELECT tt.track_id, tt.title_id, MAX(tt.source), s.method, s.score, s.rule, tt.origin, tt.origin_ref "
-        "FROM track_title tt "
+        "FROM track_title_active tt "
         "JOIN track t ON t.id = tt.track_id AND t.missing = 0 JOIN album al ON al.id = t.album_id "
         "LEFT JOIN suggestion s ON s.id = tt.suggestion_id "
-        "WHERE tt.excluded = 0 AND tt.source >= ?2 AND NOT EXISTS (SELECT 1 FROM track_title x "
-        "  WHERE x.track_id = tt.track_id AND x.title_id = tt.title_id AND x.excluded = 1) AND ") + where +
+        "WHERE tt.source >= ?2 AND ") + where +
         " GROUP BY tt.track_id, tt.title_id ORDER BY COALESCE(al.release_date, ''), al.name, "
         "COALESCE(t.disc_number, 0), COALESCE(t.track_number, 0), t.path, tt.title_id");
     st.bind_all(id, min_);
@@ -196,10 +194,8 @@ class Graph {
     auto st = db_.prepare(std::string(
         "SELECT p.entity_type, p.entity_id, p.artist_id, p.role, p.sub_role, p.source, s.method, s.score, s.rule, "
         "p.origin, p.origin_ref "
-        "FROM participant p LEFT JOIN suggestion s ON s.id = p.suggestion_id "
-        "WHERE p.entity_type IN ('track', 'composition') AND p.source >= ?2 AND p.source = ("
-        "  SELECT MAX(source) FROM participant q WHERE q.entity_type = p.entity_type "
-        "  AND q.entity_id = p.entity_id AND q.role = p.role AND q.source >= ?2) "
+        "FROM participant_eff p LEFT JOIN suggestion s ON s.id = p.suggestion_id "
+        "WHERE p.entity_type IN ('track', 'composition') AND p.source >= ?2 "
         "AND (p.entity_type <> 'track' OR EXISTS (SELECT 1 FROM track t WHERE t.id = p.entity_id AND t.missing = 0)) "
         "AND (p.entity_type <> 'composition' OR EXISTS (SELECT 1 FROM composition co WHERE co.id = p.entity_id)) "
         "AND ") + where + " ORDER BY p.entity_type, p.role, p.position, p.entity_id");
@@ -229,12 +225,11 @@ class Graph {
     }
     auto st = db_.prepare(std::string(
         "SELECT at.track_id, at.album_id, MAX(at.source), s.method, s.score, s.rule, at.origin, at.origin_ref "
-        "FROM album_track at "
+        "FROM album_track_active at "
         "JOIN track t ON t.id = at.track_id AND t.missing = 0 "
         "JOIN album al ON al.id = at.album_id AND al.missing = 0 "
         "LEFT JOIN suggestion s ON s.id = at.suggestion_id "
-        "WHERE at.excluded = 0 AND at.source >= ?2 AND NOT EXISTS (SELECT 1 FROM album_track x "
-        "  WHERE x.track_id = at.track_id AND x.album_id = at.album_id AND x.excluded = 1) AND ") + where_virtual +
+        "WHERE at.source >= ?2 AND ") + where_virtual +
         " GROUP BY at.track_id, at.album_id "
         "ORDER BY COALESCE(at.disc_number, 0), COALESCE(at.track_number, 0), at.track_id, at.album_id");
     st.bind_all(id, min_);
@@ -246,7 +241,7 @@ class Graph {
     }
   }
 
-  ExtCtx& c_;
+
   db::Connection& db_;
   Include inc_;
   std::set<std::string> roles_;
@@ -256,18 +251,7 @@ class Graph {
   std::unordered_map<std::string, std::vector<Edge>> cache_;
 };
 
-int64_t int_param(ExtCtx& c, std::string_view name, int64_t def, int64_t lo, int64_t hi) {
-  auto v = c.query(name);
-  if (!v) return def;
-  try {
-    size_t used = 0;
-    int64_t n = std::stoll(*v, &used);
-    if (used != v->size()) throw std::invalid_argument("trailing");
-    return std::clamp(n, lo, hi);
-  } catch (const std::exception&) {
-    throw bad_request(std::string(name) + " must be an integer");
-  }
-}
+
 
 Include parse_include(ExtCtx& c) {
   Include inc;
@@ -306,7 +290,7 @@ std::string parse_seed(ExtCtx& c) {
 Similar parse_similar(ExtCtx& c, bool wanted) {
   Similar s;
   if (auto k = c.query("similarKind")) s.kind = *k;
-  s.k = int_param(c, "similarK", s.k, 1, 50);
+  s.k = c.int_param("similarK", s.k, 1, 50);
   if (auto v = c.query("similarMinScore")) {
     try {
       size_t used = 0;
@@ -340,9 +324,9 @@ const std::string& other_end(const Edge& e, const std::string& node) { return e.
 
 Reply graph(ExtCtx& c) {
   const auto seed = parse_seed(c);
-  const auto depth = int_param(c, "depth", 2, 0, 4);
-  const auto limit = static_cast<size_t>(int_param(c, "limit", 200, 1, 1000));
-  const auto fanout = static_cast<size_t>(int_param(c, "fanout", 50, 1, 1000));
+  const auto depth = c.int_param("depth", 2, 0, 4);
+  const auto limit = static_cast<size_t>(c.int_param("limit", 200, 1, 1000));
+  const auto fanout = static_cast<size_t>(c.int_param("fanout", 50, 1, 1000));
   std::set<std::string> roles;
   for (const auto& r : split_any(c.query("roles").value_or(""), {","})) roles.insert(trim(r));
   const auto inc = parse_include(c);

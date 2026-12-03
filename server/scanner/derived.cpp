@@ -10,10 +10,6 @@
 namespace eos::scanner {
 namespace {
 
-std::optional<std::string> nonempty(const std::string& s) {
-  return s.empty() ? std::nullopt : std::optional<std::string>(s);
-}
-
 std::vector<std::string> sorted_norm_names(const std::vector<Person>& people) {
   std::vector<std::string> out;
   for (const auto& p : people) out.push_back(normalize(p.name));
@@ -92,15 +88,23 @@ void upsert_artist(db::Connection& c, const Person& p) {
       artist_id(p.name), p.name, nonempty(p.sort_name), normalize(p.name), nonempty(p.mbid));
 }
 
+std::vector<Person> people_named(const std::vector<std::string>& names) {
+  std::vector<Person> out;
+  for (const auto& n : names) out.push_back({n, "", "", ""});
+  return out;
+}
+
 void insert_participants(db::Connection& c, const char* entity_type, const std::string& entity_id,
-                         const char* role, const std::vector<Person>& people) {
+                         const char* role, const std::vector<Person>& people, int source,
+                         const std::optional<std::string>& suggestion_id, KnownArtist known) {
   int pos = 0;
   for (const auto& p : people) {
-    upsert_artist(c, p);
+    const auto id = artist_id(p.name);
+    if (known == KnownArtist::update || !c.scalar_int("SELECT 1 FROM artist WHERE id = ?", id)) upsert_artist(c, p);
     c.run(
         "INSERT OR IGNORE INTO participant (entity_type, entity_id, artist_id, role, sub_role, "
-        "position, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        entity_type, entity_id, artist_id(p.name), role, p.sub_role, pos++, kSourceTag);
+        "position, source, suggestion_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        entity_type, entity_id, id, role, p.sub_role, pos++, source, suggestion_id);
   }
 }
 
@@ -208,13 +212,11 @@ void finish_custom(db::Connection& c, int64_t now) {
   // Virtual albums: counts over live member tracks that are not excluded by hand.
   c.run(
       "UPDATE album SET "
-      "song_count = (SELECT COUNT(DISTINCT t.id) FROM album_track at JOIN track t ON t.id = at.track_id "
-      "  WHERE at.album_id = album.id AND at.excluded = 0 AND t.missing = 0 AND NOT EXISTS ("
-      "    SELECT 1 FROM album_track x WHERE x.album_id = at.album_id AND x.track_id = at.track_id "
-      "    AND x.excluded = 1)), "
+      "song_count = (SELECT COUNT(DISTINCT t.id) FROM album_track_active at JOIN track t ON t.id = at.track_id "
+      "  WHERE at.album_id = album.id AND t.missing = 0), "
       "duration_ms = (SELECT COALESCE(SUM(d), 0) FROM (SELECT DISTINCT t.id, t.duration_ms AS d "
-      "  FROM album_track at JOIN track t ON t.id = at.track_id "
-      "  WHERE at.album_id = album.id AND at.excluded = 0 AND t.missing = 0)), "
+      "  FROM album_track_active at JOIN track t ON t.id = at.track_id "
+      "  WHERE at.album_id = album.id AND t.missing = 0)), "
       "updated_at = ? WHERE kind = 'virtual'",
       now);
   c.exec(

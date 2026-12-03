@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "api/node.h"
+#include "core/source.h"
 #include "db/database.h"
 
 namespace eos::api {
@@ -32,10 +33,10 @@ struct MainAlbum {
 // counts only while the album is still there and the song is on it: its physical album,
 // or a virtual album it is linked to (links from `min_source` up, exclusions applied).
 std::unordered_map<std::string, MainAlbum> main_albums(db::Connection& db, const std::string& track_ids,
-                                                       int min_source = 1);
+                                                       int min_source = kSourceEstimate);
 // Whether the song is on the album (as above): the albums a main album may be.
 bool song_on_album(db::Connection& db, const std::string& track_id, const std::string& album_id,
-                   int min_source = 1);
+                   int min_source = kSourceEstimate);
 
 // Loads Child / AlbumID3 / ArtistID3 elements for a list of ids, keeping the order
 // (and duplicates) of `ids`. Ids that do not exist are skipped. Missing tracks and
