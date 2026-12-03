@@ -4,6 +4,8 @@
 
 #include <drogon/drogon.h>
 
+#include <atomic>
+#include <cstdio>
 #include <stdexcept>
 #include <thread>
 
@@ -55,7 +57,31 @@ drogon::HttpResponsePtr to_drogon(const api::Response& r) {
   return resp;
 }
 
+std::atomic<uint64_t> g_client_gone_during_write{0};
+
+// Replaces trantor's default output (stdout) so that the known-harmless FATAL about a
+// reset client goes to our debug log instead of looking like a crash.
+void install_trantor_output() {
+  trantor::Logger::setOutputFunction(
+      [](const char* msg, uint64_t len) {
+        std::string_view line(msg, static_cast<size_t>(len));
+        if (is_client_gone_during_write(line)) {
+          g_client_gone_during_write.fetch_add(1, std::memory_order_relaxed);
+          log::debug("http: client reset the connection while a response was being written");
+          return;
+        }
+        fwrite(msg, 1, static_cast<size_t>(len), stdout);
+      },
+      [] { fflush(stdout); });
+}
+
 }  // namespace
+
+bool is_client_gone_during_write(std::string_view trantor_line) {
+  return trantor_line.find("no writing but write callback called") != std::string_view::npos;
+}
+
+uint64_t client_gone_during_write_count() { return g_client_gone_during_write.load(std::memory_order_relaxed); }
 
 api::Request to_request(const drogon::HttpRequestPtr& req) {
   api::Request r;
@@ -75,6 +101,7 @@ api::Request to_request(const drogon::HttpRequestPtr& req) {
 void run(const std::vector<Route>& routes, const std::string& listen, int threads, const std::string& scratch_dir) {
   auto [host, port] = split_listen(listen);
   if (threads <= 0) threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+  install_trantor_output();
   auto& app = drogon::app();
   app.setLogLevel(trantor::Logger::kWarn)
       .disableSigtermHandling()
