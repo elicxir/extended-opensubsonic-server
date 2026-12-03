@@ -15,6 +15,25 @@ void add_opt(Query& q, const char* key, const std::optional<int>& v) {
   if (v) q.emplace_back(key, std::to_string(*v));
 }
 
+User user_of(const json& u) {
+  return User{parse::get<std::string>(u, "username"), parse::get<bool>(u, "adminRole"),
+              parse::get<bool>(u, "shareRole")};
+}
+
+Share share_of(const json& s) {
+  Share out;
+  out.id = parse::get<std::string>(s, "id");
+  out.url = parse::get<std::string>(s, "url");
+  out.description = parse::get<std::string>(s, "description");
+  out.username = parse::get<std::string>(s, "username");
+  out.created = parse::get<std::string>(s, "created");
+  out.expires = parse::opt<std::string>(s, "expires");
+  out.last_visited = parse::opt<std::string>(s, "lastVisited");
+  out.visit_count = parse::get<int64_t>(s, "visitCount");
+  out.songs = parse::list(s, "entry", parse::song);
+  return out;
+}
+
 }  // namespace
 
 // ---- system ----
@@ -28,10 +47,7 @@ User Api::user() {
   const Options& o = impl_->http.options();
   if (o.api_key.empty() && !o.username.empty()) params.emplace_back("username", o.username);
   auto r = impl_->rest("getUser", std::move(params));
-  return parsed("getUser", [&] {
-    const json& u = object(r, "user");
-    return User{parse::get<std::string>(u, "username"), parse::get<bool>(u, "adminRole")};
-  });
+  return parsed("getUser", [&] { return user_of(object(r, "user")); });
 }
 
 ScanStatus Api::scan_status() {
@@ -43,6 +59,58 @@ ScanStatus Api::start_scan(bool full) {
   auto r = impl_->rest("startScan", {{"fullScan", full ? "true" : "false"}});
   return parsed("startScan", [&] { return parse::scan_status(object(r, "scanStatus")); });
 }
+
+// ---- users ----
+
+std::vector<User> Api::users() {
+  auto r = impl_->rest("getUsers");
+  return parsed("getUsers", [&] { return parse::list(object(r, "users"), "user", user_of); });
+}
+
+void Api::create_user(const std::string& username, const std::string& password, bool admin) {
+  impl_->rest("createUser", {{"username", username}, {"password", password}, {"adminRole", admin ? "true" : "false"}});
+}
+
+void Api::update_user(const std::string& username, const UserUpdate& u) {
+  Query p{{"username", username}};
+  if (u.password) p.emplace_back("password", *u.password);
+  if (u.admin) p.emplace_back("adminRole", *u.admin ? "true" : "false");
+  impl_->rest("updateUser", std::move(p));
+}
+
+void Api::delete_user(const std::string& username) { impl_->rest("deleteUser", {{"username", username}}); }
+
+void Api::change_password(const std::string& username, const std::string& password) {
+  impl_->rest("changePassword", {{"username", username}, {"password", password}});
+}
+
+// ---- share links ----
+
+std::vector<Share> Api::shares() {
+  auto r = impl_->rest("getShares");
+  return parsed("getShares", [&] { return parse::list(object(r, "shares"), "share", share_of); });
+}
+
+Share Api::create_share(const std::vector<std::string>& ids, const std::string& description,
+                        std::optional<int64_t> expires_ms) {
+  Query p;
+  add_ids(p, "id", ids);
+  if (!description.empty()) p.emplace_back("description", description);
+  if (expires_ms) p.emplace_back("expires", std::to_string(*expires_ms));
+  auto r = impl_->rest("createShare", std::move(p));
+  auto list = parsed("createShare", [&] { return parse::list(object(r, "shares"), "share", share_of); });
+  if (list.empty()) throw Error(Error::Kind::parse, "Unexpected response from createShare: no share");
+  return list.front();
+}
+
+void Api::update_share(const std::string& id, const ShareUpdate& u) {
+  Query p{{"id", id}};
+  if (u.description) p.emplace_back("description", *u.description);
+  if (u.expires_ms) p.emplace_back("expires", std::to_string(*u.expires_ms));
+  impl_->rest("updateShare", std::move(p));
+}
+
+void Api::delete_share(const std::string& id) { impl_->rest("deleteShare", {{"id", id}}); }
 
 // ---- browsing ----
 

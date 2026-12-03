@@ -17,6 +17,9 @@ class SocketSink : public sync::Sink {
   void send(const std::string& text) override {
     if (auto c = conn_.lock(); c && c->connected()) c->send(text);
   }
+  void close() override {
+    if (auto c = conn_.lock(); c && c->connected()) c->shutdown(drogon::CloseCode::kViolation, "user deleted");
+  }
 
  private:
   std::weak_ptr<drogon::WebSocketConnection> conn_;

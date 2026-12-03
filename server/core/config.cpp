@@ -58,7 +58,7 @@ Config parse_config(std::string_view text) {
   Config cfg;
   cfg.tags = default_custom_tags();
   warn_unknown(root, "", {"server", "http", "library", "scanner", "pid", "tags", "suggest",
-                          "transcode", "auth", "artwork", "estimate", "subsonic"});
+                          "transcode", "auth", "artwork", "estimate", "subsonic", "share"});
 
   if (auto server = root["server"].as_table()) {
     warn_unknown(*server, "server", {"listen", "data_dir", "secret_key", "log_level"});
@@ -87,6 +87,15 @@ Config parse_config(std::string_view text) {
     auto va = (*sub)["virtual_albums"].value_or(std::string("hide"));
     if (va != "hide" && va != "show") throw ConfigError("subsonic.virtual_albums must be \"hide\" or \"show\"");
     cfg.show_virtual_albums = va == "show";
+  }
+
+  if (auto sh = root["share"].as_table()) {
+    warn_unknown(*sh, "share", {"public_url"});
+    cfg.share_public_url = (*sh)["public_url"].value_or(cfg.share_public_url);
+    while (cfg.share_public_url.ends_with('/')) cfg.share_public_url.pop_back();
+    if (!cfg.share_public_url.empty() && !cfg.share_public_url.starts_with("http://") &&
+        !cfg.share_public_url.starts_with("https://"))
+      throw ConfigError("share.public_url must start with http:// or https://");
   }
 
   if (auto tc = root["transcode"].as_table()) {

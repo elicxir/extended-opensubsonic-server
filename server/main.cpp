@@ -17,6 +17,7 @@
 #include "core/crypto.h"
 #include "core/log.h"
 #include "api/ext/router.h"
+#include "api/share.h"
 #include "api/subsonic/router.h"
 #include "db/migrate.h"
 #include "http/server.h"
@@ -92,6 +93,7 @@ int main(int argc, char** argv) {
     api::Services services(cfg, reads, writer, scanner, secret);
     api::Router router(services);
     api::ext::ExtRouter ext_router(services);
+    api::SharePage share_page(services);
     sync::SessionHub hub(writer);
     services.hub = &hub;
     http::register_session_socket(hub, [&](const api::Request& r) -> std::optional<int64_t> {
@@ -142,6 +144,7 @@ int main(int argc, char** argv) {
     std::vector<http::Route> routes = {
         {"/rest/.*", [&](const api::Request& r) { return router.handle(r); }},
         {"/ext/.*", [&](const api::Request& r) { return ext_router.handle(r); }},
+        {"/share/.*", [&](const api::Request& r) { return share_page.handle(r); }},
     };
     http::run(routes, cfg.listen, cfg.http_threads, scratch.string());  // blocks until http::stop()
     signal_thread.join();

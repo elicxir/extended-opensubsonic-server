@@ -10,14 +10,14 @@
 
 | コード | 意味 | 返す場面 |
 | --- | --- | --- |
-| 0 | その他 | 内部エラー、変換の同時実行数の上限、不正な値 |
+| 0 | その他 | 内部エラー、変換の同時実行数の上限、不正な値、既にあるユーザー名、最後の管理者の削除や降格 |
 | 10 | 必須パラメータがない | `id` などの欠落、認証情報がない、`savePlayQueueByIndex` の範囲外の `currentIndex` |
 | 40 | ユーザー名かパスワードが違う | トークン認証・`p=` 認証の失敗、試行回数の制限中 |
 | 41 | トークン認証に対応していない | 設定 `auth.allow_token = false` のとき |
 | 42 | その認証方式に対応していない | 設定 `auth.allow_password = false`（既定）のときの `p=` |
 | 43 | 複数の認証方式が同時に来た | `apiKey` と `u` を同時に送った、など |
 | 44 | API キーが無効 | 存在しない・無効にしたキー、試行回数の制限中 |
-| 50 | 権限がない | 一般ユーザーの `startScan`、他人のプレイリストの変更 |
+| 50 | 権限がない | 一般ユーザーの `startScan` やユーザー管理、他人のプレイリストの変更 |
 | 70 | 見つからない | 存在しない ID |
 
 ## 認証
@@ -54,7 +54,10 @@
 | --- | --- | --- |
 | システム | `ping`、`getLicense`（常に `valid: true`）、`getOpenSubsonicExtensions` | |
 | | `getScanStatus`、`startScan` | `startScan` は管理者だけ。`fullScan=true` で全件。すぐに `scanning: true` を返し、裏で走ります |
-| | `getMusicFolders`、`getUser` | 他人の `getUser` は管理者だけ |
+| | `getMusicFolders` | |
+| ユーザー | `getUser`、`changePassword` | 自分の分は誰でも、他人の分は管理者だけ |
+| | `getUsers`、`createUser`、`updateUser`、`deleteUser` | 管理者だけ。下記 |
+| 共有 | `getShares`、`createShare`、`updateShare`、`deleteShare` | 共有リンクが有効なときだけ（既定は無効で、エラー 50）。誰でも作れます。一覧は自分の分だけ。変えられるのは作った人と管理者。下記 |
 | 閲覧 | `getArtists`、`getArtist` | アルバムアーティストだけ。索引は読み（ソート名）の先頭 1 文字。英字は大文字、ひらがなはカタカナにそろえ、それ以外は `#`。冠詞（`subsonic.ignored_articles`）は除きます |
 | | `getAlbum`、`getSong`、`getGenres` | 曲はディスク番号、トラック番号の順 |
 | | `getIndexes`、`getMusicDirectory` | 仮想フォルダをたどります（フォルダ → 下位フォルダとアルバム → 曲）。フォルダのタグが 1 つもないライブラリでは、アーティスト → アルバム → 曲 |
@@ -66,6 +69,40 @@
 | プレイリスト | `getPlaylists`、`getPlaylist`、`createPlaylist`、`updatePlaylist`、`deletePlaylist` | 見えるのは自分のものと公開のもの。変えられるのは持ち主だけ。`updatePlaylist` の `songIndexToRemove` は変更前の番号 |
 | キュー | `getPlayQueue`、`savePlayQueue`、`getPlayQueueByIndex`、`savePlayQueueByIndex` | 同期（[sync.md](sync.md)）と同じキュー。保存するとキューを丸ごと置き換え、接続中の端末にすぐ配ります。読むときは再生端末が報告した最新の位置を返します |
 | 配信 | `stream`、`download`、`getCoverArt` | 下記 |
+
+### ユーザー管理
+
+ユーザーは管理者と一般の 2 種類だけです。`adminRole` 以外の役割（`streamRole`、`jukeboxRole` など）は固定で、送っても無視します。`email`、`ldapAuthenticated`、`musicFolderId` も無視します。
+
+- `createUser`：`username`（1〜64 文字の `A-Z`、`a-z`、`0-9`、`.`、`_`、`-`）と `password` が必須。`adminRole` は既定で `false`。
+- `updateUser`：`username` が必須。送った `adminRole` と `password` だけを変えます。
+- `deleteUser`：その人の API キー、端末、再生回数、星と評価、プレイリスト、キューも消えます。承認した候補は残り、承認者が空になります。接続中の `/ext/session` は切ります。
+- `changePassword`：`username` と `password`。
+- パスワードは `enc:` で始まれば 16 進数です（認証の `p` と同じ）。空のパスワードは受けません。
+- 最後の管理者は削除も降格もできません（エラー 0）。`updateUser` でこれが断られたときは、同時に送ったパスワードも変えません。
+- パスワードを変えると、`p=` 認証で覚えていた照合結果を捨てるので、古いパスワードはすぐ通らなくなります。API キーはそのまま使えます。
+
+### 共有リンク
+
+曲・アルバム・プレイリストを、ログインしていない人にも聴けるリンクにします。既定では使えません。管理者がクライアントから `PATCH /ext/settings` の `shareEnabled` で有効にします（[ext-api.md](ext-api.md#サーバーの設定管理者)）。再起動は要りません。リンクを開くと、曲の一覧とジャケットを出して順に再生する簡単なページが出ます。ダウンロードのボタンは出しません（ただし配信は元のファイルそのままなので、保存しようと思えばできます）。
+
+- `createShare`：`id`（曲・アルバム・プレイリスト。複数可）、`description`、`expires`（UNIX ミリ秒。省略か 0 以下で期限なし）。アルバムとプレイリストは、その時点の曲に展開して保存します。あとから中身が変わってもリンクの曲は変わりません。プレイリストは自分のものか公開のものだけです。1 つのリンクに入れられるのは 2000 曲までです。
+- `updateShare`：`id` が必須。送った `description` と `expires` だけを変えます（`expires=0` で期限なし）。
+- `deleteShare`：`id`。
+- 応答の `share` には `id`、`url`、`description`、`username`、`created`、`expires`、`lastVisited`、`visitCount`、`entry`（曲）を載せます。`visitCount` は再生ページを開いた回数です。
+- `url` は `<share.public_url>/share/<ID>` です（[configuration.md](configuration.md)）。
+- ID は 128 ビットの乱数で、これを知っている人だけが開けます。期限が切れたリンク、消したリンク、共有リンクが無効のときは 404 です。
+- 作った人を消すと、その人の共有リンクも消えます。
+
+公開側の URL（認証なし）：
+
+| URL | 中身 |
+| --- | --- |
+| `GET /share/<ID>` | 再生ページ（HTML）。開くたびに `visitCount` を数えます |
+| `GET /share/<ID>/<曲ID>/stream` | 元のファイル（Range 対応）。変換はしません |
+| `GET /share/<ID>/<曲ID>/cover?size=<px>` | 曲のジャケット（既定 360、32〜1200） |
+
+リンクに入っていない曲には届きません。外から開けるようにするには、リバースプロキシで `/share/` も eos に通してください。
 
 ### 曲（Child）に載せるもの
 

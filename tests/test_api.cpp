@@ -6,6 +6,7 @@
 #include <memory>
 #include <nlohmann/json.hpp>
 
+#include "api/share.h"
 #include "api/subsonic/auth.h"
 #include "api/subsonic/router.h"
 #include "auth/users.h"
@@ -506,4 +507,205 @@ TEST_F(ApiTest, GetUser) {
   EXPECT_EQ(u["adminRole"], true);
   EXPECT_EQ(u["folder"], json::array({1}));
   EXPECT_EQ(error_code(call("getUser", {{"username", "alice"}}, &bob_key)), 50);
+}
+
+TEST_F(ApiTest, AdministratorsManageUsers) {
+  // Ordinary users can only look at and change themselves.
+  EXPECT_EQ(error_code(call("getUsers", {}, &bob_key)), 50);
+  EXPECT_EQ(error_code(call("createUser", {{"username", "carol"}, {"password", "pw"}}, &bob_key)), 50);
+  EXPECT_EQ(error_code(call("updateUser", {{"username", "bob"}, {"adminRole", "true"}}, &bob_key)), 50);
+  EXPECT_EQ(error_code(call("deleteUser", {{"username", "alice"}}, &bob_key)), 50);
+  EXPECT_EQ(error_code(call("changePassword", {{"username", "alice"}, {"password", "x"}}, &bob_key)), 50);
+
+  // Create: a new user can log in at once; roles other than adminRole are fixed.
+  EXPECT_EQ(call("createUser", {{"username", "carol"}, {"password", "enc:70772d6361726f6c"}, {"email", "c@x"},
+                                {"adminRole", "false"}, {"jukeboxRole", "true"}})["status"],
+            "ok");
+  auto users = call("getUsers")["users"]["user"];
+  ASSERT_EQ(users.size(), 3u);
+  EXPECT_EQ(users[2]["username"], "carol");
+  EXPECT_EQ(users[2]["adminRole"], false);
+  EXPECT_EQ(users[2]["jukeboxRole"], false);
+  auto carol = auth::find_user(*conn, "carol");
+  ASSERT_TRUE(carol);
+  EXPECT_TRUE(auth::verify_password(*conn, carol->id, "pw-carol"));
+  EXPECT_EQ(error_code(call("createUser", {{"username", "carol"}, {"password", "pw"}})), 0);
+  EXPECT_EQ(error_code(call("createUser", {{"username", "bad name"}, {"password", "pw"}})), 0);
+  EXPECT_EQ(error_code(call("createUser", {{"username", "dave"}, {"password", ""}})), 0);
+  EXPECT_EQ(error_code(call("createUser", {{"username", "dave"}})), 10);
+
+  // Update: the admin flag and the password, each only when sent.
+  EXPECT_EQ(call("updateUser", {{"username", "carol"}, {"adminRole", "true"}})["status"], "ok");
+  EXPECT_TRUE(auth::find_user(*conn, "carol")->is_admin);
+  EXPECT_TRUE(auth::verify_password(*conn, carol->id, "pw-carol"));
+  EXPECT_EQ(call("updateUser", {{"username", "carol"}, {"password", "pw-2"}})["status"], "ok");
+  EXPECT_TRUE(auth::find_user(*conn, "carol")->is_admin);
+  EXPECT_TRUE(auth::verify_password(*conn, carol->id, "pw-2"));
+  EXPECT_EQ(error_code(call("updateUser", {{"username", "nobody"}, {"adminRole", "true"}})), 70);
+
+  // Delete: their keys stop working at once.
+  auto carol_key = auth::create_api_key(*conn, carol->id, "phone").key;
+  EXPECT_EQ(call("ping", {}, &carol_key)["status"], "ok");
+  EXPECT_EQ(call("deleteUser", {{"username", "carol"}})["status"], "ok");
+  EXPECT_EQ(error_code(call("ping", {}, &carol_key)), 44);
+  EXPECT_EQ(error_code(call("deleteUser", {{"username", "carol"}})), 70);
+  EXPECT_EQ(call("getUsers")["users"]["user"].size(), 2u);
+}
+
+TEST_F(ApiTest, TheLastAdministratorStays) {
+  EXPECT_EQ(error_code(call("updateUser", {{"username", "alice"}, {"adminRole", "false"}, {"password", "new"}})), 0);
+  EXPECT_TRUE(auth::find_user(*conn, "alice")->is_admin);
+  EXPECT_TRUE(auth::verify_password(*conn, alice_id, "pw-alice"));  // nothing changed
+  EXPECT_EQ(error_code(call("deleteUser", {{"username", "alice"}})), 0);
+
+  // With a second administrator, alice can step down, and bob can then delete her.
+  EXPECT_EQ(call("updateUser", {{"username", "bob"}, {"adminRole", "true"}})["status"], "ok");
+  EXPECT_EQ(call("updateUser", {{"username", "alice"}, {"adminRole", "false"}})["status"], "ok");
+  EXPECT_EQ(error_code(call("getUsers")), 50);  // alice is no longer one
+  EXPECT_EQ(call("deleteUser", {{"username", "alice"}}, &bob_key)["status"], "ok");
+}
+
+TEST_F(ApiTest, ChangePassword) {
+  cfg.allow_password = true;
+  auto login = [&](const std::string& pw) {
+    auto r = raw("ping", {{"u", "bob"}, {"p", pw}, {"f", "json"}, {"c", "tests"}});
+    return json::parse(r.body)["subsonic-response"];
+  };
+  EXPECT_EQ(login("pw-bob")["status"], "ok");  // and remembered for a while
+
+  EXPECT_EQ(call("changePassword", {{"username", "bob"}, {"password", "pw-new"}}, &bob_key)["status"], "ok");
+  EXPECT_EQ(error_code(login("pw-bob")), 40);  // the remembered check is gone
+  EXPECT_EQ(login("pw-new")["status"], "ok");
+  EXPECT_EQ(error_code(call("changePassword", {{"username", "bob"}}, &bob_key)), 10);
+  EXPECT_EQ(error_code(call("changePassword", {{"username", "bob"}, {"password", "enc:zz"}}, &bob_key)), 0);
+
+  // An administrator can change anyone's.
+  EXPECT_EQ(call("changePassword", {{"username", "bob"}, {"password", "pw-3"}})["status"], "ok");
+  EXPECT_EQ(login("pw-3")["status"], "ok");
+  EXPECT_EQ(error_code(call("changePassword", {{"username", "nobody"}, {"password", "x"}})), 70);
+}
+
+// ---- share links ----
+
+TEST_F(ApiTest, SharesAreMadeListedAndChanged) {
+  EXPECT_EQ(error_code(call("getShares")), 50);  // off unless turned on
+  EXPECT_EQ(call("getUser")["user"]["shareRole"], false);
+  services->set_share_enabled(true);
+  auto a1 = track_id("A/01.flac");
+  auto j = call("createShare", {{"id", a1}, {"id", album_id("Album B")}, {"description", "for you"},
+                                {"expires", "4102444800000"}});
+  ASSERT_EQ(j["status"], "ok") << j.dump();
+  auto s = j["shares"]["share"][0];
+  auto id = s["id"].get<std::string>();
+  EXPECT_EQ(s["url"], "http://localhost/share/" + id);
+  EXPECT_EQ(s["description"], "for you");
+  EXPECT_EQ(s["username"], "alice");
+  EXPECT_EQ(s["visitCount"], 0);
+  EXPECT_EQ(s["expires"], "2100-01-01T00:00:00.000Z");
+  ASSERT_EQ(s["entry"].size(), 2u);
+  EXPECT_EQ(s["entry"][0]["id"], a1);
+  EXPECT_EQ(s["entry"][1]["title"], "バトルのテーマ");
+
+  // Only your own are listed; others cannot change or see them.
+  EXPECT_EQ(call("getShares")["shares"]["share"].size(), 1u);
+  EXPECT_TRUE(call("getShares", {}, &bob_key)["shares"]["share"].empty());
+  EXPECT_EQ(error_code(call("updateShare", {{"id", id}, {"description", "x"}}, &bob_key)), 70);
+  EXPECT_EQ(error_code(call("deleteShare", {{"id", id}}, &bob_key)), 70);
+
+  // Update: what is sent changes; expires=0 means never.
+  EXPECT_EQ(call("updateShare", {{"id", id}, {"description", "new"}, {"expires", "0"}})["status"], "ok");
+  s = call("getShares")["shares"]["share"][0];
+  EXPECT_EQ(s["description"], "new");
+  EXPECT_FALSE(s.contains("expires"));
+  EXPECT_EQ(call("updateShare", {{"id", id}})["status"], "ok");
+  EXPECT_EQ(call("getShares")["shares"]["share"][0]["description"], "new");
+
+  // The link address: share.public_url, or the request's host through a trusted proxy.
+  cfg.share_public_url = "https://music.example.com";
+  EXPECT_EQ(call("getShares")["shares"]["share"][0]["url"], "https://music.example.com/share/" + id);
+  cfg.share_public_url.clear();
+  api::Request r;
+  r.path = "/rest/getShares";
+  r.params = {{"apiKey", alice_key}, {"f", "json"}};
+  r.headers = {{"host", "eos:4540"}, {"x-forwarded-proto", "https"}, {"x-forwarded-host", "music.example.org"}};
+  r.peer_ip = "127.0.0.1";
+  auto proxied = json::parse(router->handle(r).body)["subsonic-response"];
+  EXPECT_EQ(proxied["shares"]["share"][0]["url"], "https://music.example.org/share/" + id);
+  r.peer_ip = "192.168.1.10";  // not a proxy: its forwarded headers are not believed
+  auto direct = json::parse(router->handle(r).body)["subsonic-response"];
+  EXPECT_EQ(direct["shares"]["share"][0]["url"], "http://eos:4540/share/" + id);
+
+  // Bad ids, someone else's private playlist, and nothing at all.
+  EXPECT_EQ(error_code(call("createShare", {{"id", "nope"}})), 70);
+  EXPECT_EQ(error_code(call("createShare", {})), 10);
+  auto pl = call("createPlaylist", {{"name", "mine"}, {"songId", a1}}, &bob_key)["playlist"]["id"].get<std::string>();
+  EXPECT_EQ(error_code(call("createShare", {{"id", pl}})), 70);
+  EXPECT_EQ(call("createShare", {{"id", pl}}, &bob_key)["shares"]["share"][0]["entry"].size(), 1u);
+
+  // An administrator can remove anyone's; a deleted user's shares go with them.
+  auto bobs = call("getShares", {}, &bob_key)["shares"]["share"][0]["id"].get<std::string>();
+  EXPECT_EQ(call("deleteShare", {{"id", bobs}})["status"], "ok");
+  EXPECT_TRUE(call("getShares", {}, &bob_key)["shares"]["share"].empty());
+  call("createShare", {{"id", a1}}, &bob_key);
+  call("deleteUser", {{"username", "bob"}});
+  EXPECT_EQ(conn->scalar_int("SELECT COUNT(*) FROM share"), 1);
+
+  // Sharing can be turned off.
+  services->set_share_enabled(false);
+  EXPECT_EQ(error_code(call("getShares")), 50);
+  EXPECT_EQ(error_code(call("createShare", {{"id", a1}})), 50);
+  EXPECT_EQ(call("getUser")["user"]["shareRole"], false);
+  services->set_share_enabled(true);
+  EXPECT_EQ(call("getUser")["user"]["shareRole"], true);
+}
+
+TEST_F(ApiTest, ShareLinksPlayWithoutLoggingIn) {
+  services->set_share_enabled(true);
+  auto a1 = track_id("A/01.flac"), a2 = track_id("A/02.flac");
+  auto s = call("createShare", {{"id", a1}, {"description", "<script>alert(1)</script>"}})["shares"]["share"][0];
+  auto id = s["id"].get<std::string>();
+  api::SharePage page(*services);
+  auto get = [&](const std::string& path, std::vector<std::pair<std::string, std::string>> params = {},
+                 std::map<std::string, std::string> headers = {}) {
+    api::Request r;
+    r.path = path;
+    r.params = std::move(params);
+    r.headers = std::move(headers);
+    r.peer_ip = "203.0.113.5";
+    return page.handle(r);
+  };
+
+  auto html = get("/share/" + id);
+  EXPECT_EQ(html.status, 200);
+  EXPECT_EQ(html.content_type, "text/html; charset=utf-8");
+  EXPECT_NE(html.body.find("Opening"), std::string::npos);
+  EXPECT_NE(html.body.find("&lt;script&gt;alert(1)&lt;/script&gt;"), std::string::npos);
+  EXPECT_EQ(html.body.find("<script>alert"), std::string::npos);
+  EXPECT_EQ(html.body.find("Battle"), std::string::npos);  // not shared
+  EXPECT_EQ(conn->scalar_int("SELECT visit_count FROM share WHERE id = ?", id), 1);
+  EXPECT_EQ(call("getShares")["shares"]["share"][0]["visitCount"], 1);
+  EXPECT_TRUE(call("getShares")["shares"]["share"][0].contains("lastVisited"));
+
+  // The song itself, with Range, and its cover; nothing that is not in the share.
+  auto stream = get("/share/" + id + "/" + a1 + "/stream", {}, {{"range", "bytes=0-3"}});
+  EXPECT_EQ(stream.status, 206);
+  EXPECT_EQ(stream.content_type, "audio/flac");
+  EXPECT_EQ(stream.length, 4);
+  EXPECT_EQ(get("/share/" + id + "/" + a1 + "/cover", {{"size", "32"}}).status, 200);
+  EXPECT_EQ(get("/share/" + id + "/" + a2 + "/stream").status, 404);
+  EXPECT_EQ(get("/share/" + id + "/" + a1 + "/download").status, 404);
+  EXPECT_EQ(get("/share/nope").status, 404);
+  EXPECT_EQ(get("/share/").status, 404);
+
+  // Expired, off, or deleted: gone.
+  call("updateShare", {{"id", id}, {"expires", "1000"}});
+  EXPECT_EQ(get("/share/" + id).status, 404);
+  EXPECT_EQ(get("/share/" + id + "/" + a1 + "/stream").status, 404);
+  call("updateShare", {{"id", id}, {"expires", "0"}});
+  EXPECT_EQ(get("/share/" + id).status, 200);
+  services->set_share_enabled(false);
+  EXPECT_EQ(get("/share/" + id).status, 404);
+  services->set_share_enabled(true);
+  call("deleteShare", {{"id", id}});
+  EXPECT_EQ(get("/share/" + id).status, 404);
 }

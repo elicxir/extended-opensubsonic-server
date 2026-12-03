@@ -29,6 +29,8 @@ void add_annotation_handlers(HandlerTable& t);
 void add_playlist_handlers(HandlerTable& t);
 void add_queue_handlers(HandlerTable& t);
 void add_media_handlers(HandlerTable& t);
+void add_user_handlers(HandlerTable& t);
+void add_share_handlers(HandlerTable& t);
 
 // Dispatches /rest/<name>[.view] requests.
 class Router {

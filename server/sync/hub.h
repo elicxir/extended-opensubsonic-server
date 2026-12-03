@@ -23,12 +23,15 @@ class Sink {
  public:
   virtual ~Sink() = default;
   virtual void send(const std::string& text) = 0;
+  // Ends the connection (the user was deleted). Nothing by default.
+  virtual void close() {}
 };
 
 struct Session {
   int64_t user_id = 0;
   std::shared_ptr<Sink> sink;
   std::string device_id;  // set by "hello"
+  bool removed = false;    // the user was deleted: ignore whatever still arrives
 };
 using SessionPtr = std::shared_ptr<Session>;
 
@@ -62,6 +65,9 @@ class SessionHub {
   void flush(int64_t user_id);
   // Writes every unsaved position (at shutdown, before the WriteQueue stops).
   void flush_all();
+  // The user is being deleted: closes their connections and forgets their state
+  // without saving it.
+  void remove_user(int64_t user_id);
 
   // The user's state message, for tests and diagnostics.
   nlohmann::json state_message(int64_t user_id);

@@ -45,6 +45,8 @@ class FakeDevice : public sync::Sink {
     std::lock_guard lock(mutex_);
     messages_.clear();
   }
+  void close() override { closed = true; }
+  bool closed = false;
 
  private:
   std::mutex mutex_;
@@ -347,6 +349,34 @@ TEST_F(SyncTest, RestPlayQueueSharesTheSameQueue) {
   auto q = call("getPlayQueue", {})["playQueue"];
   EXPECT_GE(q["position"].get<int64_t>(), 9000);
   EXPECT_EQ(q["current"], t[3]);
+}
+
+TEST_F(SyncTest, DeletingAUserClosesTheirDevices) {
+  db::ReadPool reads(cfg.db_path(), 2);
+  api::Services services(cfg, reads, *writer, *scanner, key);
+  services.hub = hub.get();
+  api::Router router(services);
+
+  auto pi = device("pi", bob), phone = device("phone");
+  send(pi, {{"type", "queue.edit"}, {"ops", {{{"op", "replace"}, {"tracks", {t[0]}}}}}});
+  send(pi, {{"type", "progress"}, {"positionMs", 5000}, {"playing", true}});
+
+  api::Request r;
+  r.path = "/rest/deleteUser";
+  r.params = {{"username", "bob"}, {"apiKey", alice_key}, {"f", "json"}};
+  r.peer_ip = "127.0.0.1";
+  EXPECT_EQ(json::parse(router.handle(r).body)["subsonic-response"]["status"], "ok");
+  EXPECT_TRUE(pi.sink->closed);
+  EXPECT_FALSE(phone.sink->closed);  // alice's device stays
+
+  // What bob's device still sends before the socket closes is dropped, not saved.
+  pi.sink->clear();
+  send(pi, {{"type", "progress"}, {"positionMs", 6000}, {"playing", true}});
+  hub->disconnect(pi.session);
+  hub->flush_all();
+  EXPECT_EQ(pi.sink->count("state") + pi.sink->count("playback") + pi.sink->count("error"), 0);
+  EXPECT_EQ(conn->scalar_int("SELECT COUNT(*) FROM play_queue WHERE user_id = ?", bob), 0);
+  EXPECT_EQ(conn->scalar_int("SELECT COUNT(*) FROM device WHERE id = 'pi'"), 0);
 }
 
 TEST_F(SyncTest, ReplayGainInSongs) {

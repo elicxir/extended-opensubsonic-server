@@ -44,6 +44,7 @@ path = "/music"
 | `artwork.cache_max_mb` | `500` | 縮小したジャケットのキャッシュの上限 |
 | `subsonic.ignored_articles` | `"The El La Los Las Le Les"` | 索引で無視する冠詞 |
 | `subsonic.virtual_albums` | `"hide"` | `"show"` で `/rest` の一覧に仮想アルバムを出します |
+| `share.public_url` | `""` | 共有リンクの先頭（例 `"https://music.example.com"`）。共有リンクを使うかどうかは設定ファイルではなく、管理者が `PATCH /ext/settings` で切り替えます（[ext-api.md](ext-api.md#サーバーの設定管理者)）。空なら、届いたリクエストのアドレスから作ります（`X-Forwarded-Proto`・`X-Forwarded-Host` は `http.trusted_proxies` から来たときだけ使います） |
 | `transcode.ffmpeg` | `"ffmpeg"` | ffmpeg の実行ファイル |
 | `transcode.default_format` | `"opus"` | `format` を指定しない変換の形式 |
 | `transcode.max_concurrent` | `4` | 同時に変換できる数 |
@@ -92,4 +93,4 @@ split = ["; "]
 | `EOS_UID`、`EOS_GID` | `1000` | コンテナを動かすユーザー |
 | `TZ` | `Asia/Tokyo` | タイムゾーン |
 
-管理は `docker compose exec eos eos-admin …` で行います（`user add`、`apikey create`、`scan`、`tag-report`、`backup`）。
+管理は `docker compose exec eos eos-admin …` で行います（`user add`、`user passwd`、`user admin`、`user del`、`apikey create`、`scan`、`tag-report`、`backup`）。ユーザー管理は管理者のクライアントから `/rest` でもできます（[rest-api.md](rest-api.md)）。`eosd` の動作中にユーザーを消すときは、接続中の端末も切れる `/rest/deleteUser` を使ってください。

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(eos VERSION 1.0.0 LANGUAGES C CXX)
+project(eos VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -71,11 +71,14 @@ add_library(eoslib STATIC
   server/api/net.cpp
   server/api/node.cpp
   server/api/rate_limit.cpp
+  server/api/share.cpp
   server/api/subsonic/auth.cpp
   server/api/subsonic/builders.cpp
   server/api/subsonic/context.cpp
   server/api/subsonic/router.cpp
   server/api/subsonic/h_system.cpp
+  server/api/subsonic/h_users.cpp
+  server/api/subsonic/h_shares.cpp
   server/api/subsonic/h_browse.cpp
   server/api/subsonic/h_lists.cpp
   server/api/subsonic/h_search.cpp
@@ -94,6 +97,7 @@ add_library(eoslib STATIC
   server/api/ext/h_graph.cpp
   server/api/ext/h_similarity.cpp
   server/api/ext/h_artist_image.cpp
+  server/api/ext/h_settings.cpp
   server/http/server.cpp
   server/http/session_socket.cpp
   server/sync/hub.cpp

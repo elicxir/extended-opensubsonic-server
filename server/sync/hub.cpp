@@ -191,6 +191,7 @@ SessionPtr SessionHub::connect(int64_t user_id, std::shared_ptr<Sink> sink) {
 
 void SessionHub::disconnect(const SessionPtr& s) {
   std::lock_guard lock(mutex_);
+  if (s->removed) return;
   auto it = users_.find(s->user_id);
   if (it == users_.end()) return;
   auto& u = it->second;
@@ -232,6 +233,7 @@ void SessionHub::receive(const SessionPtr& s, std::string_view text) {
   }
   const auto type = m["type"].get<std::string>();
   std::lock_guard lock(mutex_);
+  if (s->removed) return;
   auto& u = user(s->user_id);
   try {
     if (type == "hello") return on_hello(s, u, m);
@@ -532,6 +534,22 @@ void SessionHub::flush_all() {
   std::lock_guard lock(mutex_);
   for (auto& [id, u] : users_)
     if (u.loaded && u.position_dirty) persist_position(id, u);
+}
+
+void SessionHub::remove_user(int64_t user_id) {
+  std::vector<SessionPtr> closing;
+  {
+    std::lock_guard lock(mutex_);
+    auto it = users_.find(user_id);
+    if (it == users_.end()) return;
+    for (auto& w : it->second.sessions)
+      if (auto p = w.lock()) {
+        p->removed = true;
+        closing.push_back(std::move(p));
+      }
+    users_.erase(it);
+  }
+  for (auto& s : closing) s->sink->close();  // outside the lock: closing may call disconnect
 }
 
 json SessionHub::state_message(int64_t user_id) {

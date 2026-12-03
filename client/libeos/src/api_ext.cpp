@@ -256,6 +256,22 @@ void Api::clear_preferred(const std::string& composition_id) {
 
 // ---- API keys ----
 
+static ServerSettings settings_of(const json& j) {
+  return ServerSettings{parse::get<bool>(j, "shareEnabled"), parse::opt<std::string>(j, "sharePublicUrl")};
+}
+
+ServerSettings Api::settings() {
+  auto j = impl_->ext("GET", "/ext/settings");
+  return parsed("/ext/settings", [&] { return settings_of(j); });
+}
+
+ServerSettings Api::update_settings(const SettingsUpdate& u) {
+  json body = json::object();
+  if (u.share_enabled) body["shareEnabled"] = *u.share_enabled;
+  auto j = impl_->ext("PATCH", "/ext/settings", {}, &body);
+  return parsed("/ext/settings", [&] { return settings_of(j); });
+}
+
 std::vector<ApiKeyInfo> Api::api_keys() {
   auto j = impl_->ext("GET", "/ext/apikeys");
   return parsed("/ext/apikeys", [&] {

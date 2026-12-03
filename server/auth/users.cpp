@@ -64,6 +64,34 @@ std::vector<User> list_users(db::Connection& conn) {
   return out;
 }
 
+namespace {
+
+// True when `user_id` is an administrator and no other user is.
+bool is_last_admin(db::Connection& conn, int64_t user_id) {
+  auto admin = conn.scalar_int("SELECT is_admin FROM user WHERE id = ?", user_id);
+  if (!admin || *admin == 0) return false;
+  return conn.scalar_int("SELECT COUNT(*) FROM user WHERE is_admin != 0").value_or(0) <= 1;
+}
+
+}  // namespace
+
+void set_admin(db::Connection& conn, int64_t user_id, bool is_admin) {
+  db::Transaction tx(conn);
+  if (!is_admin && is_last_admin(conn, user_id)) throw LastAdminError();
+  conn.run("UPDATE user SET is_admin = ? WHERE id = ?", is_admin, user_id);
+  tx.commit();
+}
+
+bool delete_user(db::Connection& conn, int64_t user_id) {
+  db::Transaction tx(conn);
+  if (is_last_admin(conn, user_id)) throw LastAdminError();
+  conn.run("UPDATE suggestion SET decided_by = NULL WHERE decided_by = ?", user_id);
+  conn.run("DELETE FROM user WHERE id = ?", user_id);
+  bool removed = conn.changes() > 0;
+  tx.commit();
+  return removed;
+}
+
 bool verify_password(db::Connection& conn, int64_t user_id, std::string_view password) {
   auto hash = conn.scalar_text("SELECT password_hash FROM user WHERE id = ?", user_id);
   return hash && crypto::argon2id_verify(password, *hash);

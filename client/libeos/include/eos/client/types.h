@@ -148,6 +148,42 @@ struct ScanStatus {
 struct User {
   std::string username;
   bool admin = false;
+  bool share = false;  // shareRole: share links are on (Api::settings)
+};
+
+// Api::update_user: what is set changes, the rest stays.
+struct UserUpdate {
+  std::optional<std::string> password;
+  std::optional<bool> admin;
+};
+
+// A share link (Api::create_share): songs anyone with `url` can play, without logging in.
+struct Share {
+  std::string id;
+  std::string url;  // hand this out as it is
+  std::string description;
+  std::string username;  // who made it
+  std::string created;
+  std::optional<std::string> expires;       // none: never
+  std::optional<std::string> last_visited;  // none: never opened
+  int64_t visit_count = 0;                  // times the page was opened
+  std::vector<Song> songs;
+};
+
+// Api::update_share: what is set changes, the rest stays.
+struct ShareUpdate {
+  std::optional<std::string> description;  // "" removes it
+  std::optional<int64_t> expires_ms;       // UNIX ms; 0 removes the expiry
+};
+
+// Settings an administrator changes while the server runs (/ext/settings).
+struct ServerSettings {
+  bool share_enabled = false;
+  std::optional<std::string> share_public_url;  // from the server's config file; read only
+};
+
+struct SettingsUpdate {
+  std::optional<bool> share_enabled;
 };
 
 // ---- /ext ----
