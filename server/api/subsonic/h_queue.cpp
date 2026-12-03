@@ -3,50 +3,40 @@
 #include "api/subsonic/builders.h"
 #include "api/subsonic/router.h"
 #include "core/ids.h"
+#include "sync/queue_store.h"
 
 namespace eos::api {
 namespace {
 
-struct Queue {
-  std::vector<std::string> tracks;
-  std::optional<int64_t> current_index;
-  int64_t position_ms = 0;
-  int64_t changed = 0;
-  std::string changed_by;
-};
-
-std::optional<Queue> load_queue(db::Connection& db, int64_t user) {
-  auto st = db.prepare(
-      "SELECT current_index, position_ms, changed_at, COALESCE(changed_by, '') FROM play_queue WHERE user_id = ?");
-  st.bind(1, user);
-  if (!st.step()) return std::nullopt;
-  Queue q{{}, st.opt_int64(0), st.int64(1), st.int64(2), st.text(3)};
-  auto e = db.prepare("SELECT track_id FROM play_queue_entry WHERE user_id = ? ORDER BY position");
-  e.bind(1, user);
-  while (e.step()) q.tracks.push_back(e.text(0));
-  if (q.tracks.empty()) return std::nullopt;
+// The saved queue, or nothing when it has no songs.
+std::optional<sync::StoredQueue> load_queue(db::Connection& db, int64_t user) {
+  auto q = sync::read_queue(db, user);
+  if (!q || q->entries.empty()) return std::nullopt;
   return q;
+}
+
+std::vector<std::string> tracks_of(const sync::StoredQueue& q) {
+  std::vector<std::string> out;
+  for (const auto& e : q.entries) out.push_back(e.track_id);
+  return out;
 }
 
 void save_queue(Ctx& c, const std::vector<std::string>& tracks, std::optional<int64_t> current_index,
                 int64_t position_ms) {
   for (const auto& id : tracks)
-    if (!c.db.scalar_int("SELECT 1 FROM track WHERE id = ?", id))
-      throw SubsonicError(err::not_found, "Song not found: " + id);
+    if (!song_known(c.db, id)) throw SubsonicError(err::not_found, "Song not found: " + id);
   c.write([&](db::Connection& w) {
-    db::Transaction tx(w);
-    auto now = db::now_ms();
-    w.run(
-        "INSERT INTO play_queue (user_id, revision, current_index, position_ms, changed_at, changed_by) "
-        "VALUES (?1, 1, ?2, ?3, ?4, ?5) ON CONFLICT(user_id) DO UPDATE SET revision = revision + 1, "
-        "current_index = ?2, position_ms = ?3, changed_at = ?4, changed_by = ?5",
-        c.user.id, current_index, position_ms, now, c.client);
-    w.run("DELETE FROM play_queue_entry WHERE user_id = ?", c.user.id);
-    int64_t pos = 0;
-    for (const auto& t : tracks)
-      w.run("INSERT INTO play_queue_entry (user_id, position, entry_id, track_id) VALUES (?, ?, ?, ?)",
-            c.user.id, pos++, ids::random_id(), t);
-    tx.commit();
+    // What a client of this API does not say stays: the device that plays, and the count
+    // of revisions goes on from the stored one.
+    auto q = sync::read_queue(w, c.user.id).value_or(sync::StoredQueue{});
+    ++q.revision;
+    q.current_index = current_index;
+    q.position_ms = position_ms;
+    q.changed_at = db::now_ms();
+    q.changed_by = c.client;
+    q.entries.clear();
+    for (const auto& t : tracks) q.entries.push_back({ids::random_id(), t});
+    sync::write_queue(w, c.user.id, q);
   });
   // Devices following the queue over /ext/session get the new one right away.
   if (c.svc.hub) c.svc.hub->queue_replaced(c.user.id);
@@ -59,15 +49,15 @@ void add_queue_handlers(HandlerTable& t) {
     if (c.svc.hub) c.svc.hub->flush(c.user.id);  // the live position, not the last saved one
     auto q = load_queue(c.db, c.user.id);
     if (!q) return;
-    Loader loader(c.db, c.user.id, c.svc.cfg.show_virtual_albums);
+    auto tracks = tracks_of(*q);
     Node n("playQueue");
-    if (q->current_index && *q->current_index < static_cast<int64_t>(q->tracks.size()))
-      n.set("current", q->tracks[static_cast<size_t>(*q->current_index)]);
+    if (q->current_index && *q->current_index < static_cast<int64_t>(tracks.size()))
+      n.set("current", tracks[static_cast<size_t>(*q->current_index)]);
     n.set("position", q->position_ms)
         .set("username", c.user.username)
-        .set("changed", iso_time(q->changed))
+        .set("changed", iso_time(q->changed_at))
         .set("changedBy", q->changed_by);
-    n.list("entry", loader.songs(q->tracks, "entry"));
+    n.list("entry", c.loader().songs(tracks, "entry"));
     root.child(std::move(n));
   });
 
@@ -95,14 +85,13 @@ void add_queue_handlers(HandlerTable& t) {
     if (c.svc.hub) c.svc.hub->flush(c.user.id);
     auto q = load_queue(c.db, c.user.id);
     if (!q) return;
-    Loader loader(c.db, c.user.id, c.svc.cfg.show_virtual_albums);
     Node n("playQueueByIndex");
     n.set_opt("currentIndex", q->current_index);
     n.set("position", q->position_ms)
         .set("username", c.user.username)
-        .set("changed", iso_time(q->changed))
+        .set("changed", iso_time(q->changed_at))
         .set("changedBy", q->changed_by);
-    n.list("entry", loader.songs(q->tracks, "entry"));
+    n.list("entry", c.loader().songs(tracks_of(*q), "entry"));
     root.child(std::move(n));
   });
 

@@ -45,7 +45,7 @@ std::string index_key(const std::string& name, const std::vector<std::string>& a
 // Album artists that have at least one visible album, with their index letter.
 std::vector<Node> artist_index(Ctx& c, const char* artist_elem) {
   auto articles = split_any(c.svc.cfg.ignored_articles, {" "});
-  Loader loader(c.db, c.user.id, c.svc.cfg.show_virtual_albums);
+  auto loader = c.loader();
   auto ids = loader.ids(
       "SELECT ar.id FROM artist ar WHERE EXISTS ("
       "  SELECT 1 FROM participant p JOIN album al ON al.id = p.entity_id "
@@ -115,7 +115,7 @@ void add_browse_handlers(HandlerTable& t) {
   });
 
   t.add("getArtist", [](Ctx& c, Node& root) {
-    Loader loader(c.db, c.user.id, c.svc.cfg.show_virtual_albums);
+    auto loader = c.loader();
     auto id = c.require("id");
     auto artist = loader.artist(id);
     if (!artist) throw SubsonicError(err::not_found, "Artist not found");
@@ -124,7 +124,7 @@ void add_browse_handlers(HandlerTable& t) {
   });
 
   t.add("getAlbum", [](Ctx& c, Node& root) {
-    Loader loader(c.db, c.user.id, c.svc.cfg.show_virtual_albums);
+    auto loader = c.loader();
     auto id = c.require("id");
     auto album = loader.album(id);
     if (!album) throw SubsonicError(err::not_found, "Album not found");
@@ -133,7 +133,7 @@ void add_browse_handlers(HandlerTable& t) {
   });
 
   t.add("getSong", [](Ctx& c, Node& root) {
-    Loader loader(c.db, c.user.id, c.svc.cfg.show_virtual_albums);
+    auto loader = c.loader();
     auto song = loader.song(c.require("id"));
     if (!song) throw SubsonicError(err::not_found, "Song not found");
     root.child(std::move(*song));

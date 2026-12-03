@@ -59,7 +59,7 @@ bool exists(db::Connection& db, const char* table, const std::string& id) {
 }
 
 void require_track(db::Connection& db, const std::string& id) {
-  if (!db.scalar_int("SELECT 1 FROM track WHERE id = ? AND missing = 0", id)) throw not_found("Song not found: " + id);
+  if (!song_present(db, id)) throw not_found("Song not found: " + id);
 }
 
 int64_t source_of(db::Connection& db, const char* table, const std::string& id) {
@@ -110,7 +110,7 @@ std::optional<std::string> track_arrangement(db::Connection& db, const std::stri
 json songs(ExtCtx& c, const std::vector<std::string>& ids) {
   json out = json::array();
   if (ids.empty()) return out;
-  Loader loader(c.db, c.user.id, true);
+  auto loader = c.loader();
   auto nodes = loader.songs(ids);
   const auto js = json_ids(ids);
   const int min = c.min_source();
@@ -193,7 +193,7 @@ json songs(ExtCtx& c, const std::vector<std::string>& ids) {
 json albums(ExtCtx& c, const std::vector<std::string>& ids) {
   json out = json::array();
   if (ids.empty()) return out;
-  Loader loader(c.db, c.user.id, true);
+  auto loader = c.loader();
   std::unordered_map<std::string, std::pair<std::string, int64_t>> kinds;
   auto st = c.db.prepare("SELECT id, kind, source FROM album WHERE id IN (SELECT value FROM json_each(?))");
   st.bind(1, json_ids(ids));

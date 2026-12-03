@@ -349,6 +349,17 @@ TEST_F(SyncTest, RestPlayQueueSharesTheSameQueue) {
   auto q = call("getPlayQueue", {})["playQueue"];
   EXPECT_GE(q["position"].get<int64_t>(), 9000);
   EXPECT_EQ(q["current"], t[3]);
+
+  // What such a client does not say stays: the device that plays. The revision goes on
+  // from where the devices had it.
+  const auto revision = hub->state_message(alice)["revision"].get<int64_t>();
+  call("savePlayQueueByIndex", {{"id", t[0]}, {"currentIndex", "0"}, {"c", "feishin"}});
+  s = pi.sink->last("state");
+  EXPECT_EQ(tracks_of(s), (std::vector<std::string>{t[0]}));
+  EXPECT_EQ(s["revision"], revision + 1);
+  EXPECT_EQ(s["activeDeviceId"], "pi");
+  EXPECT_EQ(conn->scalar_text("SELECT active_device_id FROM play_queue WHERE user_id = ?", alice).value_or(""), "pi");
+  EXPECT_EQ(conn->scalar_text("SELECT changed_by FROM play_queue WHERE user_id = ?", alice).value_or(""), "feishin");
 }
 
 TEST_F(SyncTest, DeletingAUserClosesTheirDevices) {

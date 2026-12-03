@@ -28,10 +28,19 @@ struct ApiKeyInfo {
   std::optional<int64_t> revoked_at;
 };
 
+// Who a key belongs to.
+struct ApiKeyOwner {
+  std::string key_id;
+  User user;
+};
+
 struct NewApiKey {
   std::string id;
   std::string key;  // shown to the user once; only its SHA-256 is stored
 };
+
+// The functions that change more than one row (create_user, set_admin, delete_user) are
+// to be run inside a transaction: the caller's, as everywhere else.
 
 // Creates a user. The password is stored as an Argon2id hash and, for token
 // authentication, encrypted with `secret_key` (AES-256-GCM, user id as AAD).
@@ -65,8 +74,8 @@ std::optional<std::string> decrypt_password(db::Connection& conn, int64_t user_i
 NewApiKey create_api_key(db::Connection& conn, int64_t user_id, std::string_view device_name);
 std::vector<ApiKeyInfo> list_api_keys(db::Connection& conn, int64_t user_id);
 bool revoke_api_key(db::Connection& conn, std::string_view key_id);
-// Returns the user id for a valid, unrevoked key.
-std::optional<int64_t> lookup_api_key(db::Connection& conn, std::string_view key);
+// The key's id and its user, for a valid, unrevoked key.
+std::optional<ApiKeyOwner> lookup_api_key(db::Connection& conn, std::string_view key);
 
 // Usernames: 1-64 characters from [A-Za-z0-9._-].
 bool valid_username(std::string_view name);

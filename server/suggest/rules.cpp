@@ -12,6 +12,7 @@
 #include "core/log.h"
 #include "core/normalize.h"
 #include "core/strings.h"
+#include "suggest/status.h"
 
 namespace eos::suggest {
 namespace {
@@ -337,7 +338,7 @@ int64_t run_rules(db::Connection& c, const Config& cfg) {
           "VALUES (?, ?, 'rule', 'name', ?, ?, ?, ?, 'pending', ?)",
           ids::random_id(), f.rule, f.evidence, f.fingerprint, f.payload.dump(), f.score, now);
       ++added;
-    } else if (*status == "pending" || *status == "stale") {
+    } else if (undecided(*status)) {
       c.run("UPDATE suggestion SET payload = ?, score = ?, evidence = ?, status = 'pending' WHERE fingerprint = ?",
             f.payload.dump(), f.score, f.evidence, f.fingerprint);
     }

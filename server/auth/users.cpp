@@ -31,13 +31,11 @@ User create_user(db::Connection& conn, std::string_view username, std::string_vi
   if (!valid_username(username)) throw std::invalid_argument("invalid username");
   if (password.empty()) throw std::invalid_argument("empty password");
   if (find_user(conn, username)) throw std::invalid_argument("user already exists");
-  db::Transaction tx(conn);
   auto now = db::now_ms();
   conn.run("INSERT INTO user (username, is_admin, created_at) VALUES (?, ?, ?)", username,
            is_admin, now);
   auto id = conn.last_insert_rowid();
   set_password(conn, id, password, secret_key);
-  tx.commit();
   return User{id, std::string(username), is_admin, now};
 }
 
@@ -76,20 +74,15 @@ bool is_last_admin(db::Connection& conn, int64_t user_id) {
 }  // namespace
 
 void set_admin(db::Connection& conn, int64_t user_id, bool is_admin) {
-  db::Transaction tx(conn);
   if (!is_admin && is_last_admin(conn, user_id)) throw LastAdminError();
   conn.run("UPDATE user SET is_admin = ? WHERE id = ?", is_admin, user_id);
-  tx.commit();
 }
 
 bool delete_user(db::Connection& conn, int64_t user_id) {
-  db::Transaction tx(conn);
   if (is_last_admin(conn, user_id)) throw LastAdminError();
   conn.run("UPDATE suggestion SET decided_by = NULL WHERE decided_by = ?", user_id);
   conn.run("DELETE FROM user WHERE id = ?", user_id);
-  bool removed = conn.changes() > 0;
-  tx.commit();
-  return removed;
+  return conn.changes() > 0;
 }
 
 bool verify_password(db::Connection& conn, int64_t user_id, std::string_view password) {
@@ -135,12 +128,14 @@ bool revoke_api_key(db::Connection& conn, std::string_view key_id) {
   return conn.changes() > 0;
 }
 
-std::optional<int64_t> lookup_api_key(db::Connection& conn, std::string_view key) {
+std::optional<ApiKeyOwner> lookup_api_key(db::Connection& conn, std::string_view key) {
   auto hash = key_hash(key);
-  auto st = conn.prepare("SELECT user_id FROM api_key WHERE key_hash = ? AND revoked_at IS NULL");
+  auto st = conn.prepare(
+      "SELECT k.id, u.id, u.username, u.is_admin, u.created_at FROM api_key k JOIN user u ON u.id = k.user_id "
+      "WHERE k.key_hash = ? AND k.revoked_at IS NULL");
   st.bind_blob(1, hash.data(), hash.size());
   if (!st.step()) return std::nullopt;
-  return st.int64(0);
+  return ApiKeyOwner{st.text(0), User{st.int64(1), st.text(2), st.int64(3) != 0, st.int64(4)}};
 }
 
 }  // namespace eos::auth

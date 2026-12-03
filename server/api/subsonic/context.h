@@ -14,6 +14,7 @@
 #include "api/net.h"
 #include "api/node.h"
 #include "api/rate_limit.h"
+#include "api/subsonic/builders.h"
 #include "core/config.h"
 #include "core/crypto.h"
 #include "db/database.h"
@@ -106,10 +107,12 @@ struct Ctx {
   bool bool_param(std::string_view name, bool def) const;
 
   void require_admin() const;
-  // Runs a write on the WriteQueue and waits for it.
+  // Songs, albums and artists as this user sees them; virtual albums as the server is set.
+  Loader loader() const { return Loader(db, user.id, svc.cfg.show_virtual_albums); }
+  // Runs `fn` on the write connection inside a transaction and waits for it.
   template <class F>
   auto write(F&& fn) {
-    return svc.writer.run(std::forward<F>(fn));
+    return svc.writer.transact(std::forward<F>(fn));
   }
 };
 

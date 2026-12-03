@@ -14,8 +14,8 @@ namespace eos::db {
 
 // Every write to the database goes through this queue: one thread, one read-write
 // connection. Callers submit a function that receives the connection and get a future
-// for its result. Jobs run in submission order; a job is responsible for its own
-// transaction (see Transaction).
+// for its result. Jobs run in submission order. A job that writes more than one row
+// that must stand or fall together goes through transact().
 class WriteQueue {
  public:
   explicit WriteQueue(const std::filesystem::path& path);
@@ -36,6 +36,22 @@ class WriteQueue {
   template <class F>
   auto run(F&& fn) {
     return submit(std::forward<F>(fn)).get();
+  }
+
+  // The same inside a transaction: committed when `fn` returns, rolled back when it throws.
+  template <class F>
+  auto transact(F&& fn) {
+    return run([&fn](Connection& c) {
+      Transaction tx(c);
+      if constexpr (std::is_void_v<std::invoke_result_t<F&, Connection&>>) {
+        fn(c);
+        tx.commit();
+      } else {
+        auto result = fn(c);
+        tx.commit();
+        return result;
+      }
+    });
   }
 
   // Stops accepting work after draining the queue. Called by the destructor.
