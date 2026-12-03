@@ -17,7 +17,6 @@ std::vector<std::string> split_path(const std::string& path) {
 // Maps the Subsonic auth failure codes onto HTTP.
 ExtError auth_error(const SubsonicError& e) {
   std::string msg = e.what();
-  if (msg.starts_with("Too many")) return {429, "too_many_requests", msg};
   switch (e.code) {
     case err::missing_param:
     case err::wrong_credentials:
@@ -45,29 +44,17 @@ const nlohmann::json& ExtCtx::body() {
   return *body_;
 }
 
-int64_t ExtCtx::limit() const {
-  auto v = req.param("limit");
-  if (!v) return 100;
-  try {
-    return std::clamp<int64_t>(std::stoll(*v), 0, 500);
-  } catch (...) {
-    throw bad_request("limit must be an integer");
-  }
-}
-
-int64_t ExtCtx::offset() const {
-  auto v = req.param("offset");
-  if (!v) return 0;
-  try {
-    return std::max<int64_t>(0, std::stoll(*v));
-  } catch (...) {
-    throw bad_request("offset must be an integer");
-  }
+int64_t ExtCtx::int_param(std::string_view name, int64_t def, int64_t lo, int64_t hi) const {
+  auto v = req.param(name);
+  if (!v) return def;
+  auto n = parse_int(*v);
+  if (!n) throw bad_request(std::string(name) + " must be an integer");
+  return std::clamp(*n, lo, hi);
 }
 
 int ExtCtx::min_source() const {
   auto v = req.param("includeEstimated");
-  return v && (*v == "false" || *v == "0") ? 2 : 1;
+  return v && (*v == "false" || *v == "0") ? kSourceTag : kSourceEstimate;
 }
 
 void ExtCtx::require_admin() const {
@@ -136,6 +123,8 @@ Response ExtRouter::handle(const Request& req) {
     if (route->access != Access::open) {
       try {
         user = authenticate(req, svc_, *lease);
+      } catch (const TooManyAttempts& e) {
+        throw ExtError(429, "too_many_requests", e.what());
       } catch (const SubsonicError& e) {
         throw auth_error(e);
       }

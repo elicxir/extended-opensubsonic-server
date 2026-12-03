@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -8,6 +9,7 @@
 #include <vector>
 
 #include "api/subsonic/context.h"
+#include "core/source.h"
 
 namespace eos::api::ext {
 
@@ -47,9 +49,12 @@ struct ExtCtx {
 
   // The JSON body (an object). Throws bad_request when missing or malformed.
   const nlohmann::json& body();
-  int64_t limit() const;   // ?limit, default 100, max 500
-  int64_t offset() const;  // ?offset
-  // ?includeEstimated=false hides source = 1 rows. Returns the lowest source to show.
+  // An integer query parameter, clamped to [lo, hi]; `def` when it is not given. Throws
+  // bad_request for anything but a whole number.
+  int64_t int_param(std::string_view name, int64_t def, int64_t lo, int64_t hi) const;
+  int64_t limit() const { return int_param("limit", 100, 0, 500); }
+  int64_t offset() const { return int_param("offset", 0, 0, INT64_MAX); }
+  // ?includeEstimated=false hides estimates. Returns the lowest source to show.
   int min_source() const;
   std::optional<std::string> query(std::string_view name) const { return req.param(name); }
   void require_admin() const;

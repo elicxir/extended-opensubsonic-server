@@ -36,13 +36,11 @@ njson with_origin(njson j, db::Statement& s, int col) {
 
 // The origin of an imported row; an unknown word is dropped rather than refused.
 std::optional<std::string> origin_in(const njson& r) {
-  if (!r.contains("origin") || !r["origin"].is_string()) return std::nullopt;
-  auto o = r["origin"].get<std::string>();
-  return valid_origin(o) ? std::optional(o) : std::nullopt;
+  auto o = string_or_none(r, "origin");
+  return o && valid_origin(*o) ? o : std::nullopt;
 }
 std::optional<std::string> origin_ref_in(const njson& r) {
-  return r.contains("originRef") && r["originRef"].is_string() ? std::optional(r["originRef"].get<std::string>())
-                                                                 : std::nullopt;
+  return string_or_none(r, "originRef");
 }
 
 njson export_all(db::Connection& db) {
@@ -294,36 +292,24 @@ ImportResult import_all(db::Connection& w, const njson& in) {
         "INSERT OR IGNORE INTO composition (id, name, name_norm, mbz_work_id, source, created_at, updated_at) "
         "VALUES (?, ?, eos_norm(?), ?, ?, ?, ?)",
         c["id"].get<std::string>(), c["name"].get<std::string>(), c["name"].get<std::string>(),
-        c["mbzWorkId"].is_string() ? std::optional(c["mbzWorkId"].get<std::string>()) : std::nullopt,
+        string_or_none(c, "mbzWorkId"),
         c["source"].get<int64_t>(), now, now);
     if (w.changes()) count("compositions");
-    int pos = 0;
-    for (const auto& n : c.value("composers", njson::array())) {
-      scanner::Person p{n.get<std::string>(), "", "", ""};
-      scanner::upsert_artist(w, p);
-      w.run(
-          "INSERT OR IGNORE INTO participant (entity_type, entity_id, artist_id, role, sub_role, position, source) "
-          "VALUES ('composition', ?, ?, 'composer', '', ?, 3)",
-          c["id"].get<std::string>(), scanner::artist_id(p.name), pos++);
-    }
+    scanner::insert_participants(w, "composition", c["id"].get<std::string>(), "composer",
+                                 scanner::people_named(strings_in(c.value("composers", njson::array()))),
+                                 kSourceManual);
   }
   for (const auto& a : in.value("arrangements", njson::array())) {
     w.run(
         "INSERT OR IGNORE INTO arrangement (id, composition_id, name, kind, is_implicit, source, created_at, updated_at) "
         "SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM composition WHERE id = ?2)",
         a["id"].get<std::string>(), a["compositionId"].get<std::string>(),
-        a["name"].is_string() ? std::optional(a["name"].get<std::string>()) : std::nullopt, a["kind"].get<std::string>(),
+        string_or_none(a, "name"), a["kind"].get<std::string>(),
         a["isImplicit"].get<bool>(), a["source"].get<int64_t>(), now, now);
     if (w.changes()) count("arrangements");
-    int pos = 0;
-    for (const auto& n : a.value("arrangers", njson::array())) {
-      scanner::Person p{n.get<std::string>(), "", "", ""};
-      scanner::upsert_artist(w, p);
-      w.run(
-          "INSERT OR IGNORE INTO participant (entity_type, entity_id, artist_id, role, sub_role, position, source) "
-          "VALUES ('arrangement', ?, ?, 'arranger', '', ?, 3)",
-          a["id"].get<std::string>(), scanner::artist_id(p.name), pos++);
-    }
+    scanner::insert_participants(w, "arrangement", a["id"].get<std::string>(), "arranger",
+                                 scanner::people_named(strings_in(a.value("arrangers", njson::array()))),
+                                 kSourceManual);
   }
   for (const auto& t : in.value("titles", njson::array())) {
     auto id = t["id"].get<std::string>();
@@ -337,9 +323,9 @@ ImportResult import_all(db::Connection& w, const njson& in) {
         "INSERT INTO title (id, name, sort_name, name_norm, kind, year, source, created_at, updated_at) "
         "VALUES (?, ?, ?, eos_norm(?), ?, ?, ?, ?, ?)",
         id, t["name"].get<std::string>(),
-        t["sortName"].is_string() ? std::optional(t["sortName"].get<std::string>()) : std::nullopt,
-        t["name"].get<std::string>(), t["kind"].is_string() ? std::optional(t["kind"].get<std::string>()) : std::nullopt,
-        t["year"].is_number_integer() ? std::optional(t["year"].get<int64_t>()) : std::nullopt,
+        string_or_none(t, "sortName"),
+        t["name"].get<std::string>(), string_or_none(t, "kind"),
+        int_or_none(t, "year"),
         t["source"].get<int64_t>(), now, now);
     title_map[id] = id;
     count("titles");
@@ -358,7 +344,7 @@ ImportResult import_all(db::Connection& w, const njson& in) {
     }
     w.run("INSERT INTO folder (id, parent_id, name, path_key, sort_order, source) VALUES (?, ?, ?, ?, ?, ?)", id, parent,
           f["name"].get<std::string>(), f["pathKey"].get<std::string>(),
-          f["sortOrder"].is_number_integer() ? std::optional(f["sortOrder"].get<int64_t>()) : std::nullopt,
+          int_or_none(f, "sortOrder"),
           f["source"].get<int64_t>());
     folder_map[id] = id;
     count("folders");
@@ -371,8 +357,8 @@ ImportResult import_all(db::Connection& w, const njson& in) {
           "INSERT INTO album (id, pid, library_id, name, sort_name, display_artist, kind, source, created_at, updated_at) "
           "VALUES (?, ?, ?, ?, ?, ?, 'virtual', ?, ?, ?)",
           id, id, lib, v["name"].get<std::string>(),
-          v["sortName"].is_string() ? std::optional(v["sortName"].get<std::string>()) : std::nullopt,
-          v["displayArtist"].is_string() ? std::optional(v["displayArtist"].get<std::string>()) : std::nullopt,
+          string_or_none(v, "sortName"),
+          string_or_none(v, "displayArtist"),
           v["source"].get<int64_t>(), now, now);
       count("virtualAlbums");
     }
@@ -420,8 +406,8 @@ ImportResult import_all(db::Connection& w, const njson& in) {
     w.run(
         "INSERT OR REPLACE INTO album_track (album_id, track_id, disc_number, track_number, source, excluded, "
         "origin, origin_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        *a, *t, r["disc"].is_number_integer() ? std::optional(r["disc"].get<int64_t>()) : std::nullopt,
-        r["trackNumber"].is_number_integer() ? std::optional(r["trackNumber"].get<int64_t>()) : std::nullopt,
+        *a, *t, int_or_none(r, "disc"),
+        int_or_none(r, "trackNumber"),
         r["source"].get<int64_t>(), r["excluded"].get<bool>(), origin_in(r), origin_ref_in(r));
     count("albumTracks");
   }
@@ -437,9 +423,9 @@ ImportResult import_all(db::Connection& w, const njson& in) {
         "INSERT OR IGNORE INTO relation (id, from_type, from_id, to_type, to_id, type, subtype, position, note, source, "
         "created_at, updated_at, origin, origin_ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         ids::random_id(), r["from"]["type"].get<std::string>(), *from, r["to"]["type"].get<std::string>(), *to,
-        r["type"].get<std::string>(), r["subtype"].is_string() ? std::optional(r["subtype"].get<std::string>()) : std::nullopt,
-        r["position"].is_number_integer() ? std::optional(r["position"].get<int64_t>()) : std::nullopt,
-        r["note"].is_string() ? std::optional(r["note"].get<std::string>()) : std::nullopt, r["source"].get<int64_t>(), now,
+        r["type"].get<std::string>(), string_or_none(r, "subtype"),
+        int_or_none(r, "position"),
+        string_or_none(r, "note"), r["source"].get<int64_t>(), now,
         now, origin_in(r), origin_ref_in(r));
     if (w.changes()) count("relations");
   }
@@ -448,7 +434,7 @@ ImportResult import_all(db::Connection& w, const njson& in) {
     auto id = mapped(type == "track" ? track_map : album_map, o["entityId"]);
     if (!id) continue;
     const auto field = o["field"].get<std::string>();
-    auto value = o["value"].is_string() ? std::optional(o["value"].get<std::string>()) : std::nullopt;
+    auto value = string_or_none(o, "value");
     // A main album is an album id: map it like the others, and drop the choice when the
     // album is not here.
     if (type == "track" && field == "main_album") {
@@ -477,8 +463,8 @@ ImportResult import_all(db::Connection& w, const njson& in) {
         "ON CONFLICT(fingerprint) DO UPDATE SET status = excluded.status, decided_at = excluded.decided_at "
         "WHERE suggestion.status IN ('pending', 'stale')",
         ids::random_id(), s["rule"].get<std::string>(), s["method"].get<std::string>(),
-        s["model"].is_string() ? std::optional(s["model"].get<std::string>()) : std::nullopt,
-        s["evidence"].is_string() ? std::optional(s["evidence"].get<std::string>()) : std::nullopt,
+        string_or_none(s, "model"),
+        string_or_none(s, "evidence"),
         s["fingerprint"].get<std::string>(), s["payload"].get<std::string>(), s["score"].get<double>(),
         s["status"].get<std::string>(), now, now, origin_in(s), origin_ref_in(s));
     if (w.changes()) count("suggestions");

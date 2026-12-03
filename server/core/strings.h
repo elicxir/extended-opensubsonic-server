@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -18,6 +19,12 @@ bool starts_with_ci(std::string_view s, std::string_view prefix);
 std::vector<std::string> split_any(std::string_view s, const std::vector<std::string>& separators);
 
 std::string join(const std::vector<std::string>& parts, std::string_view sep);
+
+// The string, or nullopt when it is empty (for columns that hold NULL instead of '').
+std::optional<std::string> nonempty(const std::string& s);
+
+// A whole number and nothing else (spaces around it aside): "12", "-3". Not "12abc" or "+5".
+std::optional<int64_t> parse_int(std::string_view s);
 
 // Parses the leading integer of strings like "3", "03", "3/12". Returns nullopt otherwise.
 std::optional<int> parse_leading_int(std::string_view s);

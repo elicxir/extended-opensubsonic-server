@@ -17,21 +17,14 @@ void add_account_routes(ExtRouter& r) {
         if (username.empty() || password.empty() || device.empty())
           throw bad_request("username, password and deviceName are required");
 
-        const auto ip = client_ip(c.req.peer_ip, c.req.header("x-forwarded-for"), c.svc.trusted_proxies);
-        const bool exempt = c.svc.rate_limit_exempt.contains(ip);
-        const std::string ip_key = "ip:" + ip, user_key = "user:" + username;
-        if (!exempt && (c.svc.limiter.blocked(ip_key) || c.svc.limiter.blocked(user_key)))
-          throw ExtError(429, "too_many_requests", "Too many failed attempts; try again later");
+        SignInAttempt attempt(c.svc, c.req, username);
+        if (attempt.blocked()) throw ExtError(429, "too_many_requests", kTooManyAttempts);
         auto user = eos::auth::find_user(c.db, username);
         if (!user || !eos::auth::verify_password(c.db, user->id, password)) {
-          if (!exempt) {
-            c.svc.limiter.failure(ip_key);
-            c.svc.limiter.failure(user_key);
-          }
+          attempt.failed();
           throw ExtError(401, "unauthorized", "Wrong username or password");
         }
-        c.svc.limiter.success(ip_key);
-        c.svc.limiter.success(user_key);
+        attempt.succeeded();
         auto key = c.write([&](db::Connection& w) { return eos::auth::create_api_key(w, user->id, device); });
         return created({{"id", key.id}, {"key", key.key}, {"username", user->username}, {"admin", user->is_admin}});
       },

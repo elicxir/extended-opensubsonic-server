@@ -5,6 +5,7 @@
 #include "api/subsonic/builders.h"
 #include "api/subsonic/router.h"
 #include "core/ids.h"
+#include "core/strings.h"
 
 namespace eos::api {
 namespace {
@@ -148,11 +149,9 @@ void add_playlist_handlers(HandlerTable& t) {
     check_tracks(c, add);
     std::set<int64_t, std::greater<>> remove;
     for (const auto& s : c.params("songIndexToRemove")) {
-      try {
-        remove.insert(std::stoll(s));
-      } catch (...) {
-        throw SubsonicError(err::generic, "songIndexToRemove must be an integer");
-      }
+      auto index = parse_int(s);
+      if (!index) throw SubsonicError(err::generic, "songIndexToRemove must be an integer");
+      remove.insert(*index);
     }
     auto tracks = entries(c.db, id);
     for (auto idx : remove)  // largest index first, so earlier indexes stay valid

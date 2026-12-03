@@ -1,6 +1,6 @@
 #include "api/subsonic/context.h"
 
-#include <charconv>
+
 
 #include "core/log.h"
 #include "core/strings.h"
@@ -74,12 +74,9 @@ std::string Ctx::require(std::string_view name) const {
 std::optional<int64_t> Ctx::opt_int(std::string_view name) const {
   auto v = req.param(name);
   if (!v) return std::nullopt;
-  auto s = trim(*v);
-  int64_t out = 0;
-  auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), out);
-  if (ec != std::errc() || p != s.data() + s.size())
-    throw SubsonicError(err::generic, std::format("Parameter {} must be an integer", name));
-  return out;
+  auto n = parse_int(*v);
+  if (!n) throw SubsonicError(err::generic, std::format("Parameter {} must be an integer", name));
+  return n;
 }
 
 int64_t Ctx::int_param(std::string_view name, int64_t def, int64_t min, int64_t max) const {

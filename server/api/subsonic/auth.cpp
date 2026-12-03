@@ -88,9 +88,29 @@ std::string md5_hex(std::string_view data) {
   return crypto::hex(out, len);
 }
 
+SignInAttempt::SignInAttempt(Services& svc, const Request& req, const std::optional<std::string>& username)
+    : svc_(svc),
+      ip_(client_ip(req.peer_ip, req.header("x-forwarded-for"), svc.trusted_proxies)),
+      ip_key_("ip:" + ip_),
+      user_key_(username ? "user:" + *username : std::string()),
+      exempt_(svc.rate_limit_exempt.contains(ip_)) {}
+
+bool SignInAttempt::blocked() {
+  return !exempt_ && (svc_.limiter.blocked(ip_key_) || (!user_key_.empty() && svc_.limiter.blocked(user_key_)));
+}
+
+void SignInAttempt::failed() {
+  if (exempt_) return;
+  svc_.limiter.failure(ip_key_);
+  if (!user_key_.empty()) svc_.limiter.failure(user_key_);
+}
+
+void SignInAttempt::succeeded() {
+  svc_.limiter.success(ip_key_);
+  if (!user_key_.empty()) svc_.limiter.success(user_key_);
+}
+
 AuthUser authenticate(const Request& req, Services& svc, db::Connection& conn) {
-  const auto ip = client_ip(req.peer_ip, req.header("x-forwarded-for"), svc.trusted_proxies);
-  const bool exempt = svc.rate_limit_exempt.contains(ip);
 
   auto api_key = req.param("apiKey");
   if (!api_key) api_key = req.header("x-api-key");
@@ -108,19 +128,14 @@ AuthUser authenticate(const Request& req, Services& svc, db::Connection& conn) {
   if (!api_key && !has_token && !p)
     throw SubsonicError(err::missing_param, "Required parameter is missing: apiKey, t/s or p");
 
-  const std::string ip_key = "ip:" + ip;
-  const std::string user_key = u ? "user:" + *u : std::string();
+  SignInAttempt attempt(svc, req, u);
   auto fail = [&](int code, const std::string& msg) -> SubsonicError {
-    if (!exempt) {
-      svc.limiter.failure(ip_key);
-      if (!user_key.empty()) svc.limiter.failure(user_key);
-    }
-    log::info("auth failed from {} ({})", ip, msg);
+    attempt.failed();
+    log::info("auth failed from {} ({})", attempt.ip(), msg);
     return SubsonicError(code, msg);
   };
-  if (!exempt && (svc.limiter.blocked(ip_key) || (!user_key.empty() && svc.limiter.blocked(user_key))))
-    throw SubsonicError(api_key ? err::invalid_api_key : err::wrong_credentials,
-                        "Too many failed attempts; try again later");
+  if (attempt.blocked())
+    throw TooManyAttempts(api_key ? err::invalid_api_key : err::wrong_credentials, kTooManyAttempts);
 
   AuthUser user;
   if (api_key) {
@@ -158,8 +173,7 @@ AuthUser authenticate(const Request& req, Services& svc, db::Connection& conn) {
     user = *found;
   }
 
-  svc.limiter.success(ip_key);
-  if (!user_key.empty()) svc.limiter.success(user_key);
+  attempt.succeeded();
   return user;
 }
 

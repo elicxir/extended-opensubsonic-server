@@ -1,5 +1,6 @@
 // scrobble, star, unstar, setRating
 #include "api/subsonic/router.h"
+#include "core/strings.h"
 
 namespace eos::api {
 namespace {
@@ -70,13 +71,8 @@ void add_annotation_handlers(HandlerTable& t) {
     for (size_t i = 0; i < ids.size(); ++i) {
       auto album = c.db.scalar_text("SELECT album_id FROM track WHERE id = ?", ids[i]);
       if (!album) throw SubsonicError(err::not_found, "Song not found: " + ids[i]);
-      int64_t at = db::now_ms();
-      if (i < times.size()) {
-        try {
-          at = std::stoll(times[i]);
-        } catch (...) {
-        }
-      }
+      // The time the client gives; now when it gives none (or not a number).
+      const int64_t at = (i < times.size() ? parse_int(times[i]) : std::nullopt).value_or(db::now_ms());
       plays.push_back({ids[i], *album, at});
     }
     c.write([&](db::Connection& w) {

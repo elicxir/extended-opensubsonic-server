@@ -19,10 +19,13 @@
 namespace eos::api::ext {
 namespace {
 
-// A person a proposal names: made when new. One the library already knows keeps the
-// name its tags (or a person) gave it; a proposal may spell it differently.
-void ensure_artist(db::Connection& w, const scanner::Person& p) {
-  if (!w.scalar_int("SELECT 1 FROM artist WHERE id = ?", scanner::artist_id(p.name))) scanner::upsert_artist(w, p);
+// The people a proposal names for a composition or an arrangement: made when new. One
+// the library already knows keeps the name its tags (or a person) gave it; a proposal may
+// spell it differently.
+void credit(db::Connection& w, const char* type, const std::string& id, const char* role,
+            const std::vector<std::string>& names, int source, const std::optional<std::string>& sugg) {
+  scanner::insert_participants(w, type, id, role, scanner::people_named(names), source, sugg,
+                               scanner::KnownArtist::keep);
 }
 
 using njson = nlohmann::json;
@@ -126,22 +129,18 @@ void insert_relation(db::Connection& w, const njson& from, const njson& to, cons
       "INSERT OR IGNORE INTO relation (id, from_type, from_id, to_type, to_id, type, subtype, position, note, "
       "source, suggestion_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       ids::random_id(), from["type"].get<std::string>(), from["id"].get<std::string>(), to["type"].get<std::string>(),
-      to["id"].get<std::string>(), type, subtype.is_string() ? std::optional(subtype.get<std::string>()) : std::nullopt,
-      position.is_number_integer() ? std::optional(position.get<int64_t>()) : std::nullopt,
-      note.is_string() ? std::optional(note.get<std::string>()) : std::nullopt, source,
+      to["id"].get<std::string>(), type, string_or_none(subtype),
+      int_or_none(position),
+      string_or_none(note), source,
       suggestion_id.empty() ? std::optional<std::string>() : suggestion_id, now, now);
 }
-
-std::optional<std::string> opt(const std::string& s) { return s.empty() ? std::nullopt : std::optional(s); }
 
 // Effective arrangers of a track: the rows of the strongest source (tag ARRANGER, or a
 // manual edit), in order.
 std::vector<std::string> track_arrangers(db::Connection& w, const std::string& track) {
   auto st = w.prepare(
-      "SELECT a.name FROM participant p JOIN artist a ON a.id = p.artist_id "
-      "WHERE p.entity_type = 'track' AND p.entity_id = ?1 AND p.role = 'arranger' AND p.source = ("
-      "  SELECT MAX(source) FROM participant q WHERE q.entity_type = 'track' AND q.entity_id = ?1 "
-      "  AND q.role = 'arranger') ORDER BY p.position");
+      "SELECT a.name FROM participant_eff p JOIN artist a ON a.id = p.artist_id "
+      "WHERE p.entity_type = 'track' AND p.entity_id = ? AND p.role = 'arranger' ORDER BY p.position");
   st.bind(1, track);
   std::vector<std::string> out;
   while (st.step()) out.push_back(st.text(0));
@@ -179,15 +178,7 @@ class ArrangementPicker {
           "INSERT INTO arrangement (id, composition_id, kind, is_implicit, source, suggestion_id, created_at, "
           "updated_at) VALUES (?, ?, ?, 0, ?, ?, ?, ?)",
           id, comp_, scanner::arrangement_kind(""), source_, sugg_, now_, now_);
-      int pos = 0;
-      for (const auto& n : arrangers) {
-        scanner::Person person{n, "", "", ""};
-        ensure_artist(w_, person);
-        w_.run(
-            "INSERT OR IGNORE INTO participant (entity_type, entity_id, artist_id, role, sub_role, position, source, "
-            "suggestion_id) VALUES ('arrangement', ?, ?, 'arranger', '', ?, ?, ?)",
-            id, scanner::artist_id(person.name), pos++, source_, sugg_);
-      }
+      credit(w_, "arrangement", id, "arranger", arrangers, source_, sugg_);
     }
     by_arrangers_[key] = id;
     return id;
@@ -278,9 +269,9 @@ json suggestion_json(db::Connection& db, const std::string& id) {
   json j = {{"id", st.text(0)},
             {"rule", st.text(1)},
             {"method", st.text(2)},
-            {"origin", st.opt_text(10) ? json(*st.opt_text(10)) : json(nullptr)},
-            {"originRef", st.opt_text(11) ? json(*st.opt_text(11)) : json(nullptr)},
-            {"model", st.opt_text(3) ? json(*st.opt_text(3)) : json(nullptr)},
+            {"origin", nullable(st.opt_text(10))},
+            {"originRef", nullable(st.opt_text(11))},
+            {"model", nullable(st.opt_text(3))},
             {"score", st.real(4)},
             {"status", st.text(5)},
             {"createdAt", iso_time(st.int64(6))},
@@ -376,7 +367,7 @@ void apply_rows(db::Connection& w, const njson& p, int source, const std::string
   validate_proposal(w, p);
   const auto action = p["action"].get<std::string>();
   const auto now = db::now_ms();
-  const auto sugg = opt(sid);
+  const auto sugg = nonempty(sid);
   std::set<std::string> left;  // arrangements tracks were moved out of
   if (action == "merge_arrangements") {
     const std::string arrangement = p["arrangementId"];
@@ -399,17 +390,7 @@ void apply_rows(db::Connection& w, const njson& p, int source, const std::string
           "INSERT INTO composition (id, name, name_norm, source, suggestion_id, created_at, updated_at) "
           "VALUES (?, ?, ?, ?, ?, ?, ?)",
           comp, name, normalize(name), source, sugg, now, now);
-      std::vector<scanner::Person> composers;
-      if (p.contains("composers"))
-        for (const auto& n : p["composers"]) composers.push_back({n.get<std::string>(), "", "", ""});
-      int pos = 0;
-      for (const auto& person : composers) {
-        ensure_artist(w, person);
-        w.run(
-            "INSERT OR IGNORE INTO participant (entity_type, entity_id, artist_id, role, sub_role, position, "
-            "source, suggestion_id) VALUES ('composition', ?, ?, 'composer', '', ?, ?, ?)",
-            comp, scanner::artist_id(person.name), pos++, source, sugg);
-      }
+      credit(w, "composition", comp, "composer", strings_in(p.value("composers", njson::array())), source, sugg);
     }
     ArrangementPicker pick(w, comp, source, sugg, now);
     link_tracks(w, tracks, [&](const std::string& t) { return pick.for_track(t); }, source, sugg, left);
@@ -453,15 +434,7 @@ void apply_rows(db::Connection& w, const njson& p, int source, const std::string
           "INSERT INTO composition (id, name, name_norm, mbz_work_id, source, suggestion_id, created_at, updated_at) "
           "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
           comp, name, normalize(name), mbid, source, sugg, now, now);
-      int pos = 0;
-      for (const auto& n : cj.value("composers", njson::array())) {
-        scanner::Person person{n.get<std::string>(), "", "", ""};
-        ensure_artist(w, person);
-        w.run(
-            "INSERT OR IGNORE INTO participant (entity_type, entity_id, artist_id, role, sub_role, position, source, "
-            "suggestion_id) VALUES ('composition', ?, ?, 'composer', '', ?, ?, ?)",
-            comp, scanner::artist_id(person.name), pos++, source, sugg);
-      }
+      credit(w, "composition", comp, "composer", strings_in(cj.value("composers", njson::array())), source, sugg);
     } else if (mbid) {
       w.run("UPDATE composition SET mbz_work_id = COALESCE(mbz_work_id, ?) WHERE id = ?", *mbid, comp);
     }
@@ -491,15 +464,8 @@ void apply_rows(db::Connection& w, const njson& p, int source, const std::string
             "INSERT INTO arrangement (id, composition_id, name, kind, is_implicit, source, suggestion_id, created_at, "
             "updated_at) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)",
             arrangement, comp, name, aj.value("kind", scanner::arrangement_kind(name)), source, sugg, now, now);
-        int pos = 0;
-        for (const auto& n : aj.value("arrangers", njson::array())) {
-          scanner::Person person{n.get<std::string>(), "", "", ""};
-          ensure_artist(w, person);
-          w.run(
-              "INSERT OR IGNORE INTO participant (entity_type, entity_id, artist_id, role, sub_role, position, source, "
-              "suggestion_id) VALUES ('arrangement', ?, ?, 'arranger', '', ?, ?, ?)",
-              arrangement, scanner::artist_id(person.name), pos++, source, sugg);
-        }
+        credit(w, "arrangement", arrangement, "arranger", strings_in(aj.value("arrangers", njson::array())), source,
+               sugg);
       }
       link_tracks(w, p["tracks"], [&](const std::string&) { return arrangement; }, source, sugg, left);
     }

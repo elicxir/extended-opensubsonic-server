@@ -23,15 +23,15 @@ Pending load(db::Connection& db, const std::string& id) {
 }
 
 // Accepts one suggestion on the write connection. `edits` (an object) is merged into
-// the proposal; an edited proposal is written as manual data (source 3).
+// the proposal; an edited proposal is written as manual data.
 void accept(db::Connection& w, const std::string& id, const njson& edits, int64_t user) {
   auto s = load(w, id);
   if (s.status != "pending" && s.status != "stale")
     throw conflict("Suggestion is already " + s.status);
-  int source = 1;
+  int source = kSourceEstimate;
   if (edits.is_object() && !edits.empty()) {
     s.payload.merge_patch(edits);
-    source = 3;
+    source = kSourceManual;
   }
   apply_proposal(w, s.payload, source, id);
   w.run("UPDATE suggestion SET status = 'accepted', payload = ?, decided_at = ?, decided_by = ? WHERE id = ?",
@@ -89,7 +89,7 @@ void add_suggestion_routes(ExtRouter& r) {
   // Estimates from outside (method "llm"): {"suggestions": [{rule, proposal, score,
   // model?, evidence?, origin?, originRef?}]}. origin says what the estimate rests on:
   // external (an outside database states the link), audio, name, or llm (the default). With estimate.auto_apply_min_confidence > 0, confident ones
-  // are applied at once as source 1 and marked auto_applied.
+  // are applied at once as estimates and marked auto_applied.
   r.add(
       "POST", "/ext/suggestions",
       [](ExtCtx& c) {
@@ -138,7 +138,7 @@ void add_suggestion_routes(ExtRouter& r) {
                       proposal.dump(), score, apply ? "auto_applied" : "pending", db::now_ms(),
                       apply ? std::optional(db::now_ms()) : std::nullopt, origin, origin_ref);
                   if (apply) {
-                    apply_proposal(w, proposal, 1, id);
+                    apply_proposal(w, proposal, kSourceEstimate, id);
                     ++auto_applied;
                     reindex = true;
                   }

@@ -11,19 +11,14 @@
 namespace eos::api::ext {
 namespace {
 
-std::vector<std::string> ids_of(db::Statement&& st) {
-  std::vector<std::string> out;
-  while (st.step()) out.push_back(st.text(0));
-  return out;
-}
+
 
 // Tracks whose effective arrangement (highest source >= min) is `arrangement`.
 std::vector<std::string> arrangement_tracks(db::Connection& db, const std::string& arrangement, int min) {
   auto st = db.prepare(
-      "SELECT ta.track_id FROM track_arrangement ta JOIN track t ON t.id = ta.track_id "
+      "SELECT ta.track_id FROM track_arrangement_eff ta JOIN track t ON t.id = ta.track_id "
       "JOIN album al ON al.id = t.album_id "
-      "WHERE ta.arrangement_id = ?1 AND ta.source >= ?2 AND t.missing = 0 AND ta.source = ("
-      "  SELECT MAX(source) FROM track_arrangement x WHERE x.track_id = ta.track_id AND x.source >= ?2) "
+      "WHERE ta.arrangement_id = ?1 AND ta.source >= ?2 AND t.missing = 0 "
       "ORDER BY COALESCE(al.release_date, ''), al.name, COALESCE(t.disc_number, 0), COALESCE(t.track_number, 0)");
   st.bind_all(arrangement, min);
   return ids_of(std::move(st));
@@ -138,15 +133,15 @@ void add_read_routes(ExtRouter& r) {
     j["folderIds"] = album_folder_ids(c.db, id);
     if (j["kind"] == "physical") {
       auto st = c.db.prepare(
-          "SELECT DISTINCT at.album_id FROM album_track at JOIN track t ON t.id = at.track_id "
-          "WHERE t.album_id = ? AND at.excluded = 0 ORDER BY 1");
-      st.bind(1, id);
+          "SELECT DISTINCT at.album_id FROM album_track_active at JOIN track t ON t.id = at.track_id "
+          "WHERE t.album_id = ? AND at.source >= ? ORDER BY 1");
+      st.bind_all(id, c.min_source());
       j["virtualAlbums"] = albums(c, ids_of(std::move(st)));
     } else {
       auto st = c.db.prepare(
-          "SELECT DISTINCT t.album_id FROM album_track at JOIN track t ON t.id = at.track_id "
-          "WHERE at.album_id = ? AND at.excluded = 0 ORDER BY 1");
-      st.bind(1, id);
+          "SELECT DISTINCT t.album_id FROM album_track_active at JOIN track t ON t.id = at.track_id "
+          "WHERE at.album_id = ? AND at.source >= ? ORDER BY 1");
+      st.bind_all(id, c.min_source());
       j["parentAlbums"] = albums(c, ids_of(std::move(st)));
     }
     return ok(j);
@@ -283,9 +278,9 @@ void add_read_routes(ExtRouter& r) {
     {
       auto st = c.db.prepare(
           "SELECT ta.arrangement_id, a.composition_id, ta.source, s.method, s.score, s.rule, ta.origin, ta.origin_ref "
-          "FROM track_arrangement ta JOIN arrangement a ON a.id = ta.arrangement_id "
+          "FROM track_arrangement_eff ta JOIN arrangement a ON a.id = ta.arrangement_id "
           "LEFT JOIN suggestion s ON s.id = ta.suggestion_id "
-          "WHERE ta.track_id = ? AND ta.source >= ? ORDER BY ta.source DESC LIMIT 1");
+          "WHERE ta.track_id = ? AND ta.source >= ?");
       st.bind_all(id, min);
       if (st.step()) {
         const auto arrangement = st.text(0), comp = st.text(1);
@@ -301,11 +296,10 @@ void add_read_routes(ExtRouter& r) {
       std::vector<std::pair<std::string, json>> rows;
       auto st = c.db.prepare(
           "SELECT tt.title_id, MAX(tt.source), s.method, s.score, s.rule, tt.origin, tt.origin_ref "
-          "FROM track_title tt JOIN title ti ON ti.id = tt.title_id "
+          "FROM track_title_active tt JOIN title ti ON ti.id = tt.title_id "
           "LEFT JOIN suggestion s ON s.id = tt.suggestion_id "
-          "WHERE tt.track_id = ?1 AND tt.excluded = 0 AND tt.source >= ?2 AND NOT EXISTS ("
-          "  SELECT 1 FROM track_title x WHERE x.track_id = tt.track_id AND x.title_id = tt.title_id "
-          "  AND x.excluded = 1) GROUP BY tt.title_id ORDER BY COALESCE(ti.sort_name, ti.name), tt.title_id");
+          "WHERE tt.track_id = ?1 AND tt.source >= ?2 "
+          "GROUP BY tt.title_id ORDER BY COALESCE(ti.sort_name, ti.name), tt.title_id");
       st.bind_all(id, min);
       while (st.step()) rows.emplace_back(st.text(0), prov_fields(st.int64(1), st.opt_text(2), st, 3));
       for (auto& [title, link] : rows) titles.push_back({{"title", title_json(c.db, title)}, {"link", std::move(link)}});
@@ -322,17 +316,16 @@ void add_read_routes(ExtRouter& r) {
       std::vector<Row> rows;
       auto st = c.db.prepare(
           "SELECT at.album_id, MAX(at.source), s.method, s.score, s.rule, at.origin, at.origin_ref, "
-          "at.disc_number, at.track_number FROM album_track at JOIN album al ON al.id = at.album_id "
+          "at.disc_number, at.track_number FROM album_track_active at JOIN album al ON al.id = at.album_id "
           "LEFT JOIN suggestion s ON s.id = at.suggestion_id "
-          "WHERE at.track_id = ?1 AND at.excluded = 0 AND at.source >= ?2 AND al.missing = 0 AND NOT EXISTS ("
-          "  SELECT 1 FROM album_track x WHERE x.track_id = at.track_id AND x.album_id = at.album_id "
-          "  AND x.excluded = 1) GROUP BY at.album_id ORDER BY COALESCE(al.sort_name, al.name), at.album_id");
+          "WHERE at.track_id = ?1 AND at.source >= ?2 AND al.missing = 0 "
+          "GROUP BY at.album_id ORDER BY COALESCE(al.sort_name, al.name), at.album_id");
       st.bind_all(id, min);
       while (st.step())
         rows.push_back({st.text(0),
                         {{"link", prov_fields(st.int64(1), st.opt_text(2), st, 3)},
-                         {"discNumber", st.opt_int64(7) ? json(*st.opt_int64(7)) : json(nullptr)},
-                         {"trackNumber", st.opt_int64(8) ? json(*st.opt_int64(8)) : json(nullptr)}}});
+                         {"discNumber", nullable(st.opt_int64(7))},
+                         {"trackNumber", nullable(st.opt_int64(8))}}});
       for (auto& row : rows) {
         auto found = albums(c, {row.album});
         if (found.empty()) continue;
@@ -348,17 +341,16 @@ void add_read_routes(ExtRouter& r) {
         "WHERE t.id = ?");
     st.bind(1, id);
     st.step();
-    auto text_or_null = [&](int col) { return st.is_null(col) ? json(nullptr) : json(st.text(col)); };
     j["file"] = {{"library", st.text(0)},
                  {"path", st.text(1)},
                  {"size", st.int64(2)},
                  {"modified", iso_time(st.int64(3))},
                  {"added", iso_time(st.int64(4))},
                  {"updated", iso_time(st.int64(5))},
-                 {"audioMd5", text_or_null(6)},
+                 {"audioMd5", nullable(st.opt_text(6))},
                  {"hasEmbeddedArt", st.int64(7) != 0},
-                 {"musicBrainzRecordingId", text_or_null(8)},
-                 {"musicBrainzTrackId", text_or_null(9)}};
+                 {"musicBrainzRecordingId", nullable(st.opt_text(8))},
+                 {"musicBrainzTrackId", nullable(st.opt_text(9))}};
     auto tags = json::parse(st.text(10), nullptr, false);
     j["tags"] = tags.is_object() ? std::move(tags) : json::object();
     return ok(j);

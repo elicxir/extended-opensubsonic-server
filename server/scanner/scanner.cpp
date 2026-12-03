@@ -75,10 +75,6 @@ std::map<std::string, std::string> overrides_for(db::Connection& c, const char* 
   return out;
 }
 
-std::optional<std::string> nonempty(const std::string& s) {
-  return s.empty() ? std::nullopt : std::optional<std::string>(s);
-}
-
 void write_album(db::Connection& c, int64_t lib_id, const Result& r, int64_t now) {
   const auto& ti = r.info;
   auto ov = overrides_for(c, "album", r.album_id);

@@ -226,8 +226,8 @@ std::optional<Image> Artwork::album(db::Connection& db, const std::string& album
   if (!first) {
     // A virtual album has no songs of its own: the cover of its first member.
     auto member = db.scalar_text(
-        "SELECT t.id FROM album_track at JOIN track t ON t.id = at.track_id AND t.missing = 0 "
-        "WHERE at.album_id = ? AND at.excluded = 0 "
+        "SELECT t.id FROM album_track_active at JOIN track t ON t.id = at.track_id AND t.missing = 0 "
+        "WHERE at.album_id = ? "
         "ORDER BY COALESCE(at.disc_number, 0), COALESCE(at.track_number, 0), t.path LIMIT 1",
         album_id);
     return member ? track(db, *member, size) : std::nullopt;
