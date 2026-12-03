@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(eos VERSION 1.1.0 LANGUAGES C CXX)
+project(eos VERSION 1.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -101,6 +101,7 @@ add_library(eoslib STATIC
   server/http/server.cpp
   server/http/session_socket.cpp
   server/sync/hub.cpp
+  server/sync/queue_store.cpp
   ${EOS_MIGRATIONS_CPP})
 target_include_directories(eoslib PUBLIC ${CMAKE_SOURCE_DIR}/server)
 target_compile_definitions(eoslib PUBLIC EOS_VERSION="${PROJECT_VERSION}")

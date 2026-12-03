@@ -38,6 +38,12 @@ std::unordered_map<std::string, MainAlbum> main_albums(db::Connection& db, const
 bool song_on_album(db::Connection& db, const std::string& track_id, const std::string& album_id,
                    int min_source = kSourceEstimate);
 
+// Whether the id names a song of the library, its file there or gone. A song whose file
+// is gone keeps its stars, play counts and places in playlists for when it comes back.
+bool song_known(db::Connection& db, const std::string& id);
+// Whether it is a song that can be played now: known, and its file is there.
+bool song_present(db::Connection& db, const std::string& id);
+
 // Loads Child / AlbumID3 / ArtistID3 elements for a list of ids, keeping the order
 // (and duplicates) of `ids`. Ids that do not exist are skipped. Missing tracks and
 // albums are skipped too.

@@ -58,21 +58,20 @@ struct ExtCtx {
   int min_source() const;
   std::optional<std::string> query(std::string_view name) const { return req.param(name); }
   void require_admin() const;
+  // Songs, albums and artists as this user sees them. /ext always shows virtual albums.
+  Loader loader() const { return Loader(db, user.id, true); }
 
   // Runs `fn` on the write connection inside a transaction. With `reindex`, the search
   // index is rebuilt in the same transaction (names changed).
   template <class F>
   auto write(F&& fn, bool reindex = false) {
-    return svc.writer.run([&](db::Connection& w) {
-      db::Transaction tx(w);
+    return svc.writer.transact([&](db::Connection& w) {
       if constexpr (std::is_void_v<std::invoke_result_t<F, db::Connection&>>) {
         fn(w);
         if (reindex) rebuild_index(w);
-        tx.commit();
       } else {
         auto result = fn(w);
         if (reindex) rebuild_index(w);
-        tx.commit();
         return result;
       }
     });

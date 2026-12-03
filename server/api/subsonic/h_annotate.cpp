@@ -7,7 +7,7 @@ namespace {
 
 // What kind of item an id names: track, album or artist. Throws 70 when none.
 std::string item_type_of(db::Connection& db, const std::string& id) {
-  if (db.scalar_int("SELECT 1 FROM track WHERE id = ?", id)) return "track";
+  if (song_known(db, id)) return "track";
   if (db.scalar_int("SELECT 1 FROM album WHERE id = ?", id)) return "album";
   if (db.scalar_int("SELECT 1 FROM artist WHERE id = ?", id)) return "artist";
   throw SubsonicError(err::not_found, "Item not found: " + id);
@@ -25,7 +25,6 @@ void set_star(Ctx& c, bool on) {
   if (items.empty()) throw SubsonicError(err::missing_param, "Required parameter is missing: id");
   auto now = db::now_ms();
   c.write([&](db::Connection& w) {
-    db::Transaction tx(w);
     for (const auto& [type, id] : items) {
       ensure_annotation(w, c.user.id, type, id);
       if (on)
@@ -35,7 +34,6 @@ void set_star(Ctx& c, bool on) {
         w.run("UPDATE annotation SET starred_at = NULL WHERE user_id = ? AND item_type = ? AND item_id = ?",
               c.user.id, type, id);
     }
-    tx.commit();
   });
 }
 
@@ -76,7 +74,6 @@ void add_annotation_handlers(HandlerTable& t) {
       plays.push_back({ids[i], *album, at});
     }
     c.write([&](db::Connection& w) {
-      db::Transaction tx(w);
       for (const auto& p : plays) {
         for (const auto& [type, id] : {std::pair<std::string, std::string>{"track", p.track}, {"album", p.album}}) {
           ensure_annotation(w, c.user.id, type, id);
@@ -89,7 +86,6 @@ void add_annotation_handlers(HandlerTable& t) {
         w.run("INSERT INTO scrobble (user_id, track_id, played_at, device_id) VALUES (?, ?, ?, ?)",
               c.user.id, p.track, p.at, c.client.empty() ? std::optional<std::string>() : c.client);
       }
-      tx.commit();
     });
   });
 }

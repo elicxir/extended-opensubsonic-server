@@ -25,7 +25,7 @@ Node share_node(Ctx& c, const ShareRow& s) {
       .set("visitCount", s.visit_count);
   if (s.expires) n.set("expires", iso_time(*s.expires));
   if (s.last_visited) n.set("lastVisited", iso_time(*s.last_visited));
-  Loader loader(c.db, c.user.id, c.svc.cfg.show_virtual_albums);
+  auto loader = c.loader();
   n.list("entry", loader.songs(share_tracks(c.db, s.id), "entry"));
   return n;
 }
@@ -48,10 +48,10 @@ ShareRow changeable_share(Ctx& c, const std::string& id) {
 // Songs for the ids of createShare: songs as they are, albums and playlists (that the
 // caller can see) as their songs.
 std::vector<std::string> resolve_songs(Ctx& c, const std::vector<std::string>& ids) {
-  Loader loader(c.db, c.user.id, c.svc.cfg.show_virtual_albums);
+  auto loader = c.loader();
   std::vector<std::string> out;
   for (const auto& id : ids) {
-    if (c.db.scalar_int("SELECT 1 FROM track WHERE id = ? AND missing = 0", id)) {
+    if (song_present(c.db, id)) {
       out.push_back(id);
     } else if (c.db.scalar_int("SELECT 1 FROM album WHERE id = ?", id)) {
       auto tracks = loader.album_track_ids(id);
@@ -102,14 +102,12 @@ void add_share_handlers(HandlerTable& t) {
     auto expires = expires_param(c);
     auto id = ids::random_id();
     c.write([&](db::Connection& w) {
-      db::Transaction tx(w);
       w.run("INSERT INTO share (id, owner_id, description, created_at, expires_at) VALUES (?, ?, ?, ?, ?)", id,
             c.user.id, description.empty() ? std::optional<std::string>() : std::optional(description),
             db::now_ms(), expires);
       int64_t pos = 0;
       for (const auto& track : songs)
         w.run("INSERT INTO share_entry (share_id, position, track_id) VALUES (?, ?, ?)", id, pos++, track);
-      tx.commit();
     });
     auto s = load_share(c.db, id);
     if (!s) throw SubsonicError(err::generic, "Share was not saved");

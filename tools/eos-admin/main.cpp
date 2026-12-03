@@ -102,7 +102,9 @@ int run(const Config& cfg, const std::vector<std::string>& args) {
       bool admin = args.size() > 3 && args[3] == "--admin";
       auto key = crypto::load_or_create_secret_key(cfg.secret_key_path());
       auto password = read_password();
+      db::Transaction tx(c);
       auto u = auth::create_user(c, args[2], password, admin, key);
+      tx.commit();
       std::cout << std::format("created user {} (id {}{})\n", u.username, u.id, admin ? ", admin" : "");
       return 0;
     }
@@ -118,14 +120,18 @@ int run(const Config& cfg, const std::vector<std::string>& args) {
       need(4);
       if (args[3] != "on" && args[3] != "off") throw std::invalid_argument("expected on or off");
       auto u = require_user(c, args[2]);
+      db::Transaction tx(c);
       auth::set_admin(c, u.id, args[3] == "on");
+      tx.commit();
       std::cout << std::format("{} is {}\n", u.username, args[3] == "on" ? "an administrator" : "not an administrator");
       return 0;
     }
     if (args[1] == "del") {
       need(3);
       auto u = require_user(c, args[2]);
+      db::Transaction tx(c);
       auth::delete_user(c, u.id);
+      tx.commit();
       std::cout << std::format("deleted user {}\n", u.username);
       return 0;
     }

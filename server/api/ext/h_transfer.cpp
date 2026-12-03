@@ -258,7 +258,7 @@ ImportResult import_all(db::Connection& w, const njson& in) {
   const auto track_refs = in.value("tracks", njson::object());
   for (const auto& [id, ref] : track_refs.items()) {
     std::optional<std::string> local;
-    if (w.scalar_int("SELECT 1 FROM track WHERE id = ?", id)) local = id;
+    if (song_known(w, id)) local = id;
     auto unique = [&](const char* sql, const std::string& v) -> std::optional<std::string> {
       if (v.empty()) return std::nullopt;
       auto st = w.prepare(sql);

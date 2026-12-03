@@ -61,7 +61,7 @@ PlaylistRow owned_playlist(Ctx& c, const std::string& id) {
 
 void check_tracks(Ctx& c, const std::vector<std::string>& ids) {
   for (const auto& id : ids)
-    if (!c.db.scalar_int("SELECT 1 FROM track WHERE id = ?", id))
+    if (!song_known(c.db, id))
       throw SubsonicError(err::not_found, "Song not found: " + id);
 }
 
@@ -84,7 +84,7 @@ void write_entries(db::Connection& w, const std::string& playlist_id, const std:
 void add_full_playlist(Ctx& c, Node& root, const std::string& id) {
   auto p = visible_playlist(c, id);
   auto n = playlist_node(p);
-  Loader loader(c.db, c.user.id, c.svc.cfg.show_virtual_albums);
+  auto loader = c.loader();
   n.list("entry", loader.songs(entries(c.db, id), "entry"));
   root.child(std::move(n));
 }
@@ -121,22 +121,18 @@ void add_playlist_handlers(HandlerTable& t) {
       owned_playlist(c, *existing);
       id = *existing;
       c.write([&](db::Connection& w) {
-        db::Transaction tx(w);
         if (auto name = c.param("name")) w.run("UPDATE playlist SET name = ? WHERE id = ?", *name, id);
         w.run("UPDATE playlist SET updated_at = ? WHERE id = ?", db::now_ms(), id);
         write_entries(w, id, songs);
-        tx.commit();
       });
     } else {
       auto name = c.require("name");
       id = ids::random_id();
       c.write([&](db::Connection& w) {
-        db::Transaction tx(w);
         auto now = db::now_ms();
         w.run("INSERT INTO playlist (id, owner_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)", id,
               c.user.id, name, now, now);
         write_entries(w, id, songs);
-        tx.commit();
       });
     }
     add_full_playlist(c, root, id);
@@ -158,13 +154,11 @@ void add_playlist_handlers(HandlerTable& t) {
       if (idx >= 0 && idx < static_cast<int64_t>(tracks.size())) tracks.erase(tracks.begin() + idx);
     tracks.insert(tracks.end(), add.begin(), add.end());
     c.write([&](db::Connection& w) {
-      db::Transaction tx(w);
       if (auto name = c.param("name")) w.run("UPDATE playlist SET name = ? WHERE id = ?", *name, id);
       if (auto comment = c.param("comment")) w.run("UPDATE playlist SET comment = ? WHERE id = ?", *comment, id);
       if (c.param("public")) w.run("UPDATE playlist SET public = ? WHERE id = ?", c.bool_param("public", false), id);
       w.run("UPDATE playlist SET updated_at = ? WHERE id = ?", db::now_ms(), id);
       write_entries(w, id, tracks);
-      tx.commit();
     });
   });
 

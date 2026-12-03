@@ -30,11 +30,15 @@ TEST(Users, ApiKeysAreStoredHashedAndRevocable) {
   EXPECT_TRUE(k.key.starts_with("eos_"));
   EXPECT_EQ(k.key.size(), 4u + 43u);
   EXPECT_FALSE(c.scalar_int("SELECT 1 FROM api_key WHERE key_hash = ?", k.key));  // not plaintext
-  EXPECT_EQ(auth::lookup_api_key(c, k.key), u.id);
-  EXPECT_EQ(auth::lookup_api_key(c, "eos_wrong"), std::nullopt);
+  auto owner = auth::lookup_api_key(c, k.key);
+  ASSERT_TRUE(owner);
+  EXPECT_EQ(owner->key_id, k.id);
+  EXPECT_EQ(owner->user.id, u.id);
+  EXPECT_EQ(owner->user.username, "bob");
+  EXPECT_FALSE(auth::lookup_api_key(c, "eos_wrong"));
   EXPECT_TRUE(auth::revoke_api_key(c, k.id));
   EXPECT_FALSE(auth::revoke_api_key(c, k.id));
-  EXPECT_EQ(auth::lookup_api_key(c, k.key), std::nullopt);
+  EXPECT_FALSE(auth::lookup_api_key(c, k.key));
 }
 
 TEST(Users, AdminFlagKeepsOneAdministrator) {
@@ -70,7 +74,7 @@ TEST(Users, DeleteTakesTheirThingsAndKeepsTheirDecisions) {
 
   EXPECT_TRUE(auth::delete_user(c, bob.id));
   EXPECT_FALSE(auth::find_user(c, "bob"));
-  EXPECT_EQ(auth::lookup_api_key(c, k.key), std::nullopt);
+  EXPECT_FALSE(auth::lookup_api_key(c, k.key));
   EXPECT_EQ(c.scalar_int("SELECT COUNT(*) FROM device"), 0);
   EXPECT_EQ(c.scalar_int("SELECT COUNT(*) FROM playlist"), 0);
   EXPECT_EQ(c.scalar_int("SELECT COUNT(*) FROM play_queue"), 0);

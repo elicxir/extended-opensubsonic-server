@@ -139,14 +139,10 @@ AuthUser authenticate(const Request& req, Services& svc, db::Connection& conn) {
 
   AuthUser user;
   if (api_key) {
-    auto hash = crypto::sha256(*api_key);
-    auto st = conn.prepare(
-        "SELECT k.id, u.id, u.username, u.is_admin FROM api_key k JOIN user u ON u.id = k.user_id "
-        "WHERE k.key_hash = ? AND k.revoked_at IS NULL");
-    st.bind_blob(1, hash.data(), hash.size());
-    if (!st.step()) throw fail(err::invalid_api_key, "Invalid API key");
-    svc.touch_api_key(st.text(0));
-    user = {st.int64(1), st.text(2), st.int64(3) != 0};
+    auto owner = eos::auth::lookup_api_key(conn, *api_key);
+    if (!owner) throw fail(err::invalid_api_key, "Invalid API key");
+    svc.touch_api_key(owner->key_id);
+    user = {owner->user.id, owner->user.username, owner->user.is_admin};
   } else if (has_token) {
     if (!svc.cfg.allow_token)
       throw SubsonicError(err::token_not_supported, "Token authentication is disabled on this server");

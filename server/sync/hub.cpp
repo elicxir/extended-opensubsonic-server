@@ -42,68 +42,45 @@ SessionHub::UserState& SessionHub::user(int64_t user_id) {
 }
 
 void SessionHub::load(int64_t user_id, UserState& u) {
-  writer_.run([&](db::Connection& c) {
-    u.queue.clear();
-    u.current.reset();
-    auto st = c.prepare(
-        "SELECT revision, current_index, position_ms, COALESCE(active_device_id, ''), COALESCE(changed_by, '') "
-        "FROM play_queue WHERE user_id = ?");
-    st.bind(1, user_id);
-    std::optional<int64_t> current_index;
-    if (st.step()) {
-      u.revision = st.int64(0);
-      current_index = st.opt_int64(1);
-      u.position_ms = st.int64(2);
-      if (u.active_device.empty()) u.active_device = st.text(3);
-      u.changed_by = st.text(4);
-    }
-    auto e = c.prepare("SELECT entry_id, track_id FROM play_queue_entry WHERE user_id = ? ORDER BY position");
-    e.bind(1, user_id);
-    while (e.step()) u.queue.push_back({e.text(0), e.text(1)});
-    if (current_index && *current_index >= 0 && *current_index < static_cast<int64_t>(u.queue.size()))
-      u.current = u.queue[static_cast<size_t>(*current_index)].entry_id;
-  });
+  auto saved = writer_.run([&](db::Connection& c) { return read_queue(c, user_id); });
+  u.queue.clear();
+  u.current.reset();
+  if (saved) {
+    u.revision = saved->revision;
+    u.position_ms = saved->position_ms;
+    if (u.active_device.empty()) u.active_device = saved->active_device;
+    u.changed_by = saved->changed_by;
+    u.queue = std::move(saved->entries);
+    if (auto i = saved->current_index; i && *i >= 0 && *i < static_cast<int64_t>(u.queue.size()))
+      u.current = u.queue[static_cast<size_t>(*i)].entry_id;
+  }
   u.at_ms = now_ms();
   u.loaded = true;
 }
 
-void SessionHub::persist_queue(int64_t user_id, UserState& u) {
-  std::optional<int64_t> index;
+StoredQueue SessionHub::stored(const UserState& u) const {
+  StoredQueue q;
+  q.revision = u.revision;
   if (u.current)
-    if (auto i = index_of(u, *u.current)) index = static_cast<int64_t>(*i);
-  auto position = position_now(u);
-  writer_.run([&](db::Connection& c) {
-    db::Transaction tx(c);
-    c.run(
-        "INSERT INTO play_queue (user_id, revision, current_index, position_ms, active_device_id, changed_at, "
-        "changed_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(user_id) DO UPDATE SET revision = ?2, "
-        "current_index = ?3, position_ms = ?4, active_device_id = ?5, changed_at = ?6, changed_by = ?7",
-        user_id, u.revision, index, position,
-        u.active_device.empty() ? std::optional<std::string>() : u.active_device, now_ms(), u.changed_by);
-    c.run("DELETE FROM play_queue_entry WHERE user_id = ?", user_id);
-    int64_t pos = 0;
-    for (const auto& e : u.queue)
-      c.run("INSERT INTO play_queue_entry (user_id, position, entry_id, track_id) VALUES (?, ?, ?, ?)", user_id, pos++,
-            e.entry_id, e.track_id);
-    tx.commit();
-  });
+    if (auto i = index_of(u, *u.current)) q.current_index = static_cast<int64_t>(*i);
+  q.position_ms = position_now(u);
+  q.active_device = u.active_device;
+  q.changed_at = now_ms();
+  q.changed_by = u.changed_by;
+  return q;
+}
+
+void SessionHub::persist_queue(int64_t user_id, UserState& u) {
+  auto q = stored(u);
+  q.entries = u.queue;
+  writer_.transact([&](db::Connection& c) { write_queue(c, user_id, q); });
   u.position_dirty = false;
   u.persisted_at = now_ms();
 }
 
 void SessionHub::persist_position(int64_t user_id, UserState& u) {
-  std::optional<int64_t> index;
-  if (u.current)
-    if (auto i = index_of(u, *u.current)) index = static_cast<int64_t>(*i);
-  auto position = position_now(u);
-  writer_.run([&](db::Connection& c) {
-    c.run(
-        "INSERT INTO play_queue (user_id, revision, current_index, position_ms, active_device_id, changed_at, "
-        "changed_by) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) ON CONFLICT(user_id) DO UPDATE SET current_index = ?3, "
-        "position_ms = ?4, active_device_id = ?5",
-        user_id, u.revision, index, position, u.active_device.empty() ? std::optional<std::string>() : u.active_device,
-        now_ms(), u.changed_by);
-  });
+  auto q = stored(u);
+  writer_.run([&](db::Connection& c) { write_queue_position(c, user_id, q); });
   u.position_dirty = false;
   u.persisted_at = now_ms();
 }

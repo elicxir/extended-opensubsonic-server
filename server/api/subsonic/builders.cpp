@@ -123,6 +123,14 @@ std::unordered_map<std::string, MainAlbum> main_albums(db::Connection& db, const
   return out;
 }
 
+bool song_known(db::Connection& db, const std::string& id) {
+  return db.scalar_int("SELECT 1 FROM track WHERE id = ?", id).has_value();
+}
+
+bool song_present(db::Connection& db, const std::string& id) {
+  return db.scalar_int("SELECT 1 FROM track WHERE id = ? AND missing = 0", id).has_value();
+}
+
 bool song_on_album(db::Connection& db, const std::string& track_id, const std::string& album_id, int min_source) {
   return db
       .scalar_int(std::string("SELECT 1 FROM track t JOIN album al ON al.id = ?3 WHERE t.id = ?1 AND ") +

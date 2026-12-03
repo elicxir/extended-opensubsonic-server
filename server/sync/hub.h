@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "db/write_queue.h"
+#include "sync/queue_store.h"
 
 namespace eos::sync {
 
@@ -73,9 +74,7 @@ class SessionHub {
   nlohmann::json state_message(int64_t user_id);
 
  private:
-  struct Entry {
-    std::string entry_id, track_id;
-  };
+  using Entry = QueueEntry;
   struct Device {
     std::string name, client;
     int connections = 0;
@@ -100,6 +99,7 @@ class SessionHub {
 
   UserState& user(int64_t user_id);  // loads on first use; mutex held
   void load(int64_t user_id, UserState& u);
+  StoredQueue stored(const UserState& u) const;  // the state as it is saved, without the entries
   void persist_queue(int64_t user_id, UserState& u);
   void persist_position(int64_t user_id, UserState& u);
 

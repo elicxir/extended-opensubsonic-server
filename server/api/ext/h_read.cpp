@@ -7,6 +7,7 @@
 #include "api/subsonic/builders.h"
 #include "core/normalize.h"
 #include "search/index.h"
+#include "suggest/status.h"
 
 namespace eos::api::ext {
 namespace {
@@ -128,8 +129,7 @@ void add_read_routes(ExtRouter& r) {
     auto list = albums(c, {id});
     if (list.empty()) throw not_found("Album not found");
     auto j = list[0];
-    Loader loader(c.db, c.user.id, true);
-    j["song"] = songs(c, loader.album_track_ids(id));
+    j["song"] = songs(c, c.loader().album_track_ids(id));
     j["folderIds"] = album_folder_ids(c.db, id);
     if (j["kind"] == "physical") {
       auto st = c.db.prepare(
@@ -150,8 +150,7 @@ void add_read_routes(ExtRouter& r) {
   r.add("GET", "/ext/albums/{}/titles", [](ExtCtx& c) {
     const auto& id = c.args[0];
     if (!exists(c.db, "album", id)) throw not_found("Album not found");
-    Loader loader(c.db, c.user.id, true);
-    auto tracks = loader.album_track_ids(id);
+    auto tracks = c.loader().album_track_ids(id);
     // Groups in the order of their first track; a track with several works is in each.
     std::vector<std::string> order;
     std::map<std::string, std::vector<std::string>> members;
@@ -389,7 +388,7 @@ void add_read_routes(ExtRouter& r) {
     j["albums"] = albums(c, search::find(c.db, album_t, terms, c.user.id, limit, 0));
     search::Target artist_t{"artist", "JOIN artist e ON e.id = search_index.ref_id", "", "artist",
                             "COALESCE(e.sort_name, e.name)"};
-    Loader loader(c.db, c.user.id, true);
+    auto loader = c.loader();
     for (const auto& a : loader.artists(search::find(c.db, artist_t, terms, c.user.id, limit, 0)))
       j["artists"].push_back(to_json_value(a));
     return ok(j);
@@ -398,7 +397,7 @@ void add_read_routes(ExtRouter& r) {
   // -- suggestions
   r.add("GET", "/ext/suggestions", [](ExtCtx& c) {
     std::string where = "status = ?1";
-    auto status = c.query("status").value_or("pending");
+    auto status = c.query("status").value_or(suggest::kPending);
     auto rule = c.query("rule").value_or("");
     auto method = c.query("method").value_or("");
     if (!rule.empty()) where += " AND rule = ?2";

@@ -4,6 +4,7 @@
 #include "api/ext/suggestions.h"
 #include "core/crypto.h"
 #include "core/ids.h"
+#include "suggest/status.h"
 
 namespace eos::api::ext {
 namespace {
@@ -26,8 +27,7 @@ Pending load(db::Connection& db, const std::string& id) {
 // the proposal; an edited proposal is written as manual data.
 void accept(db::Connection& w, const std::string& id, const njson& edits, int64_t user) {
   auto s = load(w, id);
-  if (s.status != "pending" && s.status != "stale")
-    throw conflict("Suggestion is already " + s.status);
+  if (!suggest::undecided(s.status)) throw conflict("Suggestion is already " + s.status);
   int source = kSourceEstimate;
   if (edits.is_object() && !edits.empty()) {
     s.payload.merge_patch(edits);
@@ -40,7 +40,7 @@ void accept(db::Connection& w, const std::string& id, const njson& edits, int64_
 
 void reject(db::Connection& w, const std::string& id, int64_t user) {
   auto s = load(w, id);
-  if (s.status != "pending" && s.status != "stale") throw conflict("Suggestion is already " + s.status);
+  if (!suggest::undecided(s.status)) throw conflict("Suggestion is already " + s.status);
   w.run("UPDATE suggestion SET status = 'rejected', decided_at = ?, decided_by = ? WHERE id = ?", db::now_ms(), user,
         id);
 }
@@ -135,7 +135,7 @@ void add_suggestion_routes(ExtRouter& r) {
                       "created_at, decided_at, origin, origin_ref) VALUES (?, ?, 'llm', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                       id, rule, s.contains("model") ? std::optional(s["model"].get<std::string>()) : std::nullopt,
                       s.contains("evidence") ? std::optional(s["evidence"].dump()) : std::nullopt, fingerprint,
-                      proposal.dump(), score, apply ? "auto_applied" : "pending", db::now_ms(),
+                      proposal.dump(), score, apply ? suggest::kAutoApplied : suggest::kPending, db::now_ms(),
                       apply ? std::optional(db::now_ms()) : std::nullopt, origin, origin_ref);
                   if (apply) {
                     apply_proposal(w, proposal, kSourceEstimate, id);

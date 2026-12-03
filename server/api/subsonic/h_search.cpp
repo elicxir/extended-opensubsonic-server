@@ -9,7 +9,7 @@ void add_search_handlers(HandlerTable& t) {
   t.add("search3", [](Ctx& c, Node& root) {
     const bool show_virtual = c.svc.cfg.show_virtual_albums;
     auto terms = search::query_terms(c.param("query").value_or(""));
-    Loader loader(c.db, c.user.id, show_virtual);
+    auto loader = c.loader();
     Node n("searchResult3");
 
     auto artist_count = c.int_param("artistCount", 20, 0, 500);
