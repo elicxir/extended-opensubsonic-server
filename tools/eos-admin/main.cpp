@@ -29,6 +29,8 @@ constexpr const char* kUsage = R"(usage: eos-admin [--config PATH] <command> [ar
 commands:
   user add <name> [--admin]       create a user; the password is read from stdin
   user passwd <name>              change a password (read from stdin)
+  user admin <name> on|off        grant or take away administrator rights
+  user del <name>                 delete a user and everything that is theirs
   user list
   apikey create <user> <device>   issue an API key for one device (printed once)
   apikey list <user>
@@ -110,6 +112,21 @@ int run(const Config& cfg, const std::vector<std::string>& args) {
       auto key = crypto::load_or_create_secret_key(cfg.secret_key_path());
       auth::set_password(c, u.id, read_password(), key);
       std::cout << "password changed\n";
+      return 0;
+    }
+    if (args[1] == "admin") {
+      need(4);
+      if (args[3] != "on" && args[3] != "off") throw std::invalid_argument("expected on or off");
+      auto u = require_user(c, args[2]);
+      auth::set_admin(c, u.id, args[3] == "on");
+      std::cout << std::format("{} is {}\n", u.username, args[3] == "on" ? "an administrator" : "not an administrator");
+      return 0;
+    }
+    if (args[1] == "del") {
+      need(3);
+      auto u = require_user(c, args[2]);
+      auth::delete_user(c, u.id);
+      std::cout << std::format("deleted user {}\n", u.username);
       return 0;
     }
     if (args[1] == "list") {

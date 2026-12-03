@@ -51,6 +51,13 @@ TEST(Config, BadValuesThrow) {
   EXPECT_THROW(parse_config("this is = = not toml"), ConfigError);
 }
 
+TEST(Config, Share) {
+  EXPECT_EQ(parse_config("").share_public_url, "");
+  EXPECT_EQ(parse_config("[share]\npublic_url = \"https://music.example.com/\"").share_public_url,
+            "https://music.example.com");
+  EXPECT_THROW(parse_config("[share]\npublic_url = \"music.example.com\""), ConfigError);
+}
+
 TEST(Config, EnvOverrides) {
   Config cfg;
   setenv("EOS_LIBRARY_PATH", "/srv/music", 1);

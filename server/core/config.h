@@ -68,6 +68,9 @@ struct Config {
   std::string ignored_articles = "The El La Los Las Le Les";
   bool show_virtual_albums = false;  // virtual_albums = "show" | "hide"
 
+  // [share] (whether sharing is on is a setting changed at run time: /ext/settings)
+  std::string share_public_url;  // e.g. "https://music.example.com"; empty: from the request
+
   // [transcode]
   std::string transcode_ffmpeg = "ffmpeg";
   std::string transcode_default_format = "opus";

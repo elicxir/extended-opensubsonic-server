@@ -1,5 +1,5 @@
 // ping, getLicense, getOpenSubsonicExtensions, getScanStatus, startScan,
-// getMusicFolders, getUser
+// getMusicFolders
 #include "api/subsonic/router.h"
 
 namespace eos::api {
@@ -46,35 +46,6 @@ void add_system_handlers(HandlerTable& t) {
     while (st.step()) folders.push_back(Node("musicFolder").set("id", st.int64(0)).set("name", st.text(1)));
     Node n("musicFolders");
     n.list("musicFolder", std::move(folders));
-    root.child(std::move(n));
-  });
-
-  t.add("getUser", [](Ctx& c, Node& root) {
-    auto name = c.param("username").value_or(c.user.username);
-    if (name != c.user.username) c.require_admin();
-    auto st = c.db.prepare("SELECT username, is_admin FROM user WHERE username = ?");
-    st.bind(1, name);
-    if (!st.step()) throw SubsonicError(err::not_found, "User not found");
-    bool admin = st.int64(1) != 0;
-    Node n("user");
-    n.set("username", st.text(0))
-        .set("scrobblingEnabled", true)
-        .set("adminRole", admin)
-        .set("settingsRole", true)
-        .set("downloadRole", true)
-        .set("uploadRole", false)
-        .set("playlistRole", true)
-        .set("coverArtRole", true)
-        .set("commentRole", false)
-        .set("podcastRole", false)
-        .set("streamRole", true)
-        .set("jukeboxRole", false)
-        .set("shareRole", false)
-        .set("videoConversionRole", false);
-    auto lib = c.db.prepare("SELECT id FROM library ORDER BY id");
-    std::vector<Value> ids;
-    while (lib.step()) ids.emplace_back(lib.int64(0));
-    n.scalars("folder", std::move(ids));
     root.child(std::move(n));
   });
 }

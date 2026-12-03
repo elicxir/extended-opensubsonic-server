@@ -17,7 +17,19 @@ Services::Services(const Config& c, db::ReadPool& r, db::WriteQueue& w, scanner:
       trusted_proxies(c.trusted_proxies),
       rate_limit_exempt(c.rate_limit_exempt),
       artwork(c),
-      transcoder(c) {}
+      transcoder(c) {
+  auto lease = reads.acquire();
+  share_enabled_ = (*lease).scalar_text("SELECT value FROM setting WHERE key = 'share_enabled'") == "true";
+}
+
+void Services::set_share_enabled(bool on) {
+  writer.run([on](db::Connection& c) {
+    c.run("INSERT INTO setting (key, value) VALUES ('share_enabled', ?) "
+          "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+          on ? "true" : "false");
+  });
+  share_enabled_ = on;
+}
 
 Services::~Services() {
   if (scan_thread_.joinable()) scan_thread_.join();

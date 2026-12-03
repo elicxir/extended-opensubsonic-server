@@ -1300,3 +1300,27 @@ TEST_F(ExtTest, MainAlbum) {
   EXPECT_EQ(s->conn->scalar_int("SELECT COUNT(*) FROM field_override WHERE entity_type = 'track' AND entity_id = ?", f2),
             0);
 }
+
+TEST_F(ExtTest, AdministratorsTurnSharingOnAndOff) {
+  auto now = s->get("/ext/settings");
+  EXPECT_EQ(now.status, 200);
+  EXPECT_EQ(now.body["shareEnabled"], false);  // off until an administrator turns it on
+  EXPECT_EQ(now.body["sharePublicUrl"], nullptr);
+  EXPECT_EQ(s->get("/ext/settings", &s->user_key).status, 403);
+  EXPECT_EQ(s->call("PATCH", "/ext/settings", json{{"shareEnabled", true}}, &s->user_key).status, 403);
+
+  auto on = s->call("PATCH", "/ext/settings", json{{"shareEnabled", true}});
+  EXPECT_EQ(on.status, 200);
+  EXPECT_EQ(on.body["shareEnabled"], true);
+  EXPECT_TRUE(s->services->share_enabled());  // at once, without a restart
+
+  EXPECT_EQ(s->call("PATCH", "/ext/settings", json{{"shareEnabled", "yes"}}).status, 400);
+  EXPECT_EQ(s->call("PATCH", "/ext/settings", json{{"sharePublicUrl", "https://x"}}).status, 400);
+  EXPECT_EQ(s->call("PATCH", "/ext/settings", json{{"nope", 1}}).status, 400);
+  EXPECT_EQ(s->call("PATCH", "/ext/settings", json::object()).body["shareEnabled"], true);  // nothing changed
+
+  // It is kept across a restart (new Services on the same database).
+  EXPECT_TRUE(api::Services(s->cfg, *s->reads, *s->writer, *s->scanner, s->key).share_enabled());
+  EXPECT_EQ(s->call("PATCH", "/ext/settings", json{{"shareEnabled", false}}).body["shareEnabled"], false);
+  EXPECT_FALSE(api::Services(s->cfg, *s->reads, *s->writer, *s->scanner, s->key).share_enabled());
+}

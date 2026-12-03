@@ -27,6 +27,10 @@ class PasswordCache {
     std::lock_guard lock(mutex_);
     entries_[user_id] = {digest(password), Clock::now() + std::chrono::minutes(10)};
   }
+  void forget(int64_t user_id) {
+    std::lock_guard lock(mutex_);
+    entries_.erase(user_id);
+  }
 
  private:
   using Clock = std::chrono::steady_clock;
@@ -69,6 +73,13 @@ std::optional<AuthUser> load_user(db::Connection& c, std::string_view username) 
 }
 
 }  // namespace
+
+std::optional<std::string> decode_password(std::string_view password) {
+  if (starts_with_ci(password, "enc:")) return hex_decode(password.substr(4));
+  return std::string(password);
+}
+
+void forget_cached_password(int64_t user_id) { g_password_cache.forget(user_id); }
 
 std::string md5_hex(std::string_view data) {
   unsigned char out[EVP_MAX_MD_SIZE];
@@ -134,12 +145,9 @@ AuthUser authenticate(const Request& req, Services& svc, db::Connection& conn) {
   } else {
     if (!svc.cfg.allow_password)
       throw SubsonicError(err::auth_not_supported, "Password authentication is disabled on this server");
-    std::string password = *p;
-    if (starts_with_ci(password, "enc:")) {
-      auto decoded = hex_decode(std::string_view(password).substr(4));
-      if (!decoded) throw fail(err::wrong_credentials, "Wrong username or password");
-      password = *decoded;
-    }
+    auto decoded = decode_password(*p);
+    if (!decoded) throw fail(err::wrong_credentials, "Wrong username or password");
+    const std::string& password = *decoded;
     auto found = load_user(conn, *u);
     if (!found) throw fail(err::wrong_credentials, "Wrong username or password");
     if (!g_password_cache.hit(found->id, password)) {

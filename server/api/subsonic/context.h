@@ -70,11 +70,17 @@ class Services {
   // Starts a scan in the background unless one is running. Returns false if busy.
   bool start_scan(bool full);
 
+  // Settings an administrator changes while the server runs (/ext/settings). They are
+  // kept in the `setting` table and read once at start.
+  bool share_enabled() const { return share_enabled_.load(); }
+  void set_share_enabled(bool on);  // saves it, then takes effect at once
+
  private:
   std::mutex mutex_;
   std::unordered_map<std::string, int64_t> key_touched_;
   std::thread scan_thread_;
   std::atomic<bool> scan_running_{false};
+  std::atomic<bool> share_enabled_{false};
 };
 
 struct AuthUser {

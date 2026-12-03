@@ -63,6 +63,8 @@ Router::Router(Services& svc) : svc_(svc) {
   add_playlist_handlers(table_);
   add_queue_handlers(table_);
   add_media_handlers(table_);
+  add_user_handlers(table_);
+  add_share_handlers(table_);
 }
 
 bool Router::knows(const std::string& endpoint) const {

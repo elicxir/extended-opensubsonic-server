@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -42,6 +43,19 @@ void set_password(db::Connection& conn, int64_t user_id, std::string_view passwo
 
 std::optional<User> find_user(db::Connection& conn, std::string_view username);
 std::vector<User> list_users(db::Connection& conn);
+
+// Thrown when a change would leave the server without an administrator.
+struct LastAdminError : std::runtime_error {
+  LastAdminError() : std::runtime_error("the last administrator cannot be removed or demoted") {}
+};
+
+// Grants or takes away administrator rights. Throws LastAdminError when it would take
+// them from the only administrator.
+void set_admin(db::Connection& conn, int64_t user_id, bool is_admin);
+// Deletes a user with everything that is theirs (API keys, devices, play counts,
+// stars, playlists, queue). Suggestions they decided stay, without the decider.
+// Throws LastAdminError for the only administrator. Returns false if there was no user.
+bool delete_user(db::Connection& conn, int64_t user_id);
 
 bool verify_password(db::Connection& conn, int64_t user_id, std::string_view password);
 // Recovers the password for Subsonic token auth (md5(password + salt)).

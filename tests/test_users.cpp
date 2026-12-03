@@ -36,3 +36,48 @@ TEST(Users, ApiKeysAreStoredHashedAndRevocable) {
   EXPECT_FALSE(auth::revoke_api_key(c, k.id));
   EXPECT_EQ(auth::lookup_api_key(c, k.key), std::nullopt);
 }
+
+TEST(Users, AdminFlagKeepsOneAdministrator) {
+  test::TempDir dir;
+  db::Connection c(dir.path() / "eos.db");
+  db::migrate(c);
+  auto key = crypto::random_bytes(32);
+  auto alice = auth::create_user(c, "alice", "pw", true, key);
+  auto bob = auth::create_user(c, "bob", "pw", false, key);
+  EXPECT_THROW(auth::set_admin(c, alice.id, false), auth::LastAdminError);
+  EXPECT_TRUE(auth::find_user(c, "alice")->is_admin);
+  auth::set_admin(c, bob.id, false);  // already not an admin: fine
+  auth::set_admin(c, bob.id, true);
+  auth::set_admin(c, alice.id, false);  // bob is still one
+  EXPECT_FALSE(auth::find_user(c, "alice")->is_admin);
+  EXPECT_TRUE(auth::find_user(c, "bob")->is_admin);
+}
+
+TEST(Users, DeleteTakesTheirThingsAndKeepsTheirDecisions) {
+  test::TempDir dir;
+  db::Connection c(dir.path() / "eos.db");
+  db::migrate(c);
+  auto key = crypto::random_bytes(32);
+  auto alice = auth::create_user(c, "alice", "pw", true, key);
+  auto bob = auth::create_user(c, "bob", "pw", true, key);
+  auto k = auth::create_api_key(c, bob.id, "pi");
+  c.run("INSERT INTO device (id, user_id, name) VALUES ('pi', ?, 'Pi')", bob.id);
+  c.run("INSERT INTO playlist (id, owner_id, name, created_at, updated_at) VALUES ('pl', ?, 'P', 0, 0)", bob.id);
+  c.run("INSERT INTO play_queue (user_id, revision, changed_at) VALUES (?, 1, 0)", bob.id);
+  c.run("INSERT INTO suggestion (id, rule, method, fingerprint, payload, score, status, created_at, decided_by) "
+        "VALUES ('s', 'r', 'rule', 'f', '{}', 1, 'accepted', 0, ?)",
+        bob.id);
+
+  EXPECT_TRUE(auth::delete_user(c, bob.id));
+  EXPECT_FALSE(auth::find_user(c, "bob"));
+  EXPECT_EQ(auth::lookup_api_key(c, k.key), std::nullopt);
+  EXPECT_EQ(c.scalar_int("SELECT COUNT(*) FROM device"), 0);
+  EXPECT_EQ(c.scalar_int("SELECT COUNT(*) FROM playlist"), 0);
+  EXPECT_EQ(c.scalar_int("SELECT COUNT(*) FROM play_queue"), 0);
+  EXPECT_EQ(c.scalar_int("SELECT COUNT(*) FROM suggestion WHERE decided_by IS NULL"), 1);
+  EXPECT_FALSE(auth::delete_user(c, bob.id));
+
+  // alice is now the only administrator.
+  EXPECT_THROW(auth::delete_user(c, alice.id), auth::LastAdminError);
+  EXPECT_TRUE(auth::find_user(c, "alice"));
+}
