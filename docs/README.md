@@ -28,4 +28,4 @@ eos は OpenSubsonic 互換の音楽サーバーです。サントラ系のコ�
 
 ## 版
 
-この文書は M5 時点（サーバー 0.1.0、OpenSubsonic API 1.16.1、`/ext` の `apiVersion` 1）の実装に合わせています。
+この文書は M5 時点（サーバー 1.0.0、OpenSubsonic API 1.16.1、`/ext` の `apiVersion` 1）の実装に合わせています。
