@@ -48,6 +48,7 @@ json progress(const Progress& p) {
   if (p.entry_id) j["entryId"] = *p.entry_id;
   if (p.volume) j["volume"] = *p.volume;
   if (p.muted) j["muted"] = *p.muted;
+  if (p.seq) j["seq"] = *p.seq;
   return j;
 }
 
@@ -67,6 +68,8 @@ void read_playback(SyncState& s, const json& m) {
   s.active_device_id = parse::opt<std::string>(m, "activeDeviceId");
   s.volume = parse::opt<int>(m, "volume");
   s.muted = parse::opt<bool>(m, "muted");
+  s.repeat = parse::opt<std::string>(m, "repeat");
+  s.seq = parse::get<int64_t>(m, "seq", s.seq);
   s.at = parse::get<int64_t>(m, "at");
   // A device becomes active by its first progress, which sends no `devices`: keep
   // the list in step with the playback.

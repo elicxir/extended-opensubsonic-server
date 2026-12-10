@@ -35,6 +35,10 @@ TEST(Sync, OutgoingMessages) {
             json({{"type", "control"}, {"action", "seek"}, {"positionMs", 1000}}));
   EXPECT_EQ(sync_message::progress({.entry_id = "E1", .position_ms = 42000, .playing = true, .volume = 60}),
             json({{"type", "progress"}, {"entryId", "E1"}, {"positionMs", 42000}, {"playing", true}, {"volume", 60}}));
+  EXPECT_EQ(sync_message::control("repeat", {{"mode", "all"}}),
+            json({{"type", "control"}, {"action", "repeat"}, {"mode", "all"}}));
+  EXPECT_EQ(sync_message::progress({.position_ms = 0, .playing = false, .seq = 3}),
+            json({{"type", "progress"}, {"positionMs", 0}, {"playing", false}, {"seq", 3}}));
   EXPECT_EQ(sync_message::transfer("phone"), json({{"type", "transfer"}, {"targetDeviceId", "phone"}}));
   EXPECT_EQ(sync_message::forget("old"), json({{"type", "forget"}, {"deviceId", "old"}}));
 }
@@ -52,8 +56,10 @@ TEST(Sync, IncomingMessages) {
   a = sync_message::apply(s, json::parse(R"({"type":"state","revision":3,
       "queue":[{"entryId":"E1","trackId":"T1"},{"entryId":"E2","trackId":"T2"}],
       "currentEntryId":"E2","positionMs":42000,"playing":true,"activeDeviceId":"pi",
-      "volume":55,"muted":false,"at":1795750000000})"));
+      "volume":55,"muted":false,"repeat":"all","seq":7,"at":1795750000000})"));
   EXPECT_EQ(a.changes, sync_queue | sync_playback);
+  EXPECT_EQ(s.repeat, "all");
+  EXPECT_EQ(s.seq, 7);
   EXPECT_EQ(s.revision, 3);
   EXPECT_EQ(s.queue, (std::vector<QueueEntry>{{"E1", "T1"}, {"E2", "T2"}}));
   EXPECT_EQ(s.current_index(), 1u);
@@ -68,6 +74,7 @@ TEST(Sync, IncomingMessages) {
   EXPECT_EQ(a.changes, sync_playback);
   EXPECT_FALSE(s.current());
   EXPECT_FALSE(s.volume);
+  EXPECT_FALSE(s.repeat);  // a server that keeps none
   EXPECT_EQ(s.position_at(1795750099000), 0);  // paused: stays
   EXPECT_FALSE(s.devices[0].active);
   EXPECT_EQ(s.queue.size(), 2u);  // playback leaves the queue alone

@@ -748,11 +748,12 @@ TEST_F(Live, PlayerActiveAndRemote) {
   b.set_volume(40);
   ASSERT_TRUE(eventually([&] { return oa.volume() == 40; }));
 
-  // Repeat (A's own): the last track goes on to the first without a gap; the play
-  // is counted and reaches the server.
+  // Repeat (the user's): set on B, the remote control, A plays by it: the last track
+  // goes on to the first without a gap; the play is counted and reaches the server.
   const auto before = api_ptr->song(battle.id).play_count;
-  a.set_repeat("all");
-  ASSERT_TRUE(eventually([&] { return oa.next() == "track:" + opening.id; }));
+  b.set_repeat("all");
+  ASSERT_TRUE(eventually([&] { return b.state().repeat == "all"; }));  // shown where it was set
+  ASSERT_TRUE(eventually([&] { return a.state().repeat == "all" && oa.next() == "track:" + opening.id; }));
   oa.end_track();
   ASSERT_TRUE(eventually([&] { return b.state().current_track_id == opening.id; }));
   ASSERT_TRUE(eventually([&] { return api_ptr->song(battle.id).play_count > before; }));
@@ -765,6 +766,10 @@ TEST_F(Live, PlayerActiveAndRemote) {
   b.play_here();
   ASSERT_TRUE(eventually([&] { return b.state().active && ob.url() == "track:" + opening.id; }));
   ASSERT_TRUE(eventually([&] { return !a.state().active && oa.url().empty(); }));
+  // Repeat stays when playback moves; A, now the remote, turns it off.
+  EXPECT_EQ(b.state().repeat, "all");
+  a.set_repeat("off");
+  ASSERT_TRUE(eventually([&] { return b.state().repeat == "off"; }));
 
   // With repeat off the last track ends the queue.
   b.next();

@@ -10,6 +10,7 @@
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -48,6 +49,8 @@ using SessionPtr = std::shared_ptr<Session>;
 // The queue is written to the database before it is broadcast; positions are written
 // on pause / transfer / disconnect and every `flush_every` while playing. Volume is
 // per device (stored in `device`), and playback reports the active device's volume.
+// Repeat (off, all, one) is the user's, kept with the queue: it does not change when
+// playback moves to another device.
 // Play counts are not derived here: the active device calls /rest/scrobble itself.
 class SessionHub {
  public:
@@ -89,6 +92,13 @@ class SessionHub {
     int64_t position_ms = 0;
     int64_t at_ms = 0;                     // when position_ms was true
     bool playing = false;
+    // One more each time the hub itself changes playback (a command, an edit that
+    // moves the current entry, the active device leaving); the active device's own
+    // reports and a transfer do not count. place_seq and playing_seq say which change
+    // last moved the place (entry, position) and playing or not: a progress sent before
+    // the device heard of that change is not taken for it.
+    int64_t seq = 0, place_seq = 0, playing_seq = 0;
+    std::string repeat = "off";  // off, all, one
     std::string active_device;
     std::string changed_by;
     std::map<std::string, Device> devices;  // device id -> device
@@ -104,7 +114,9 @@ class SessionHub {
   void persist_position(int64_t user_id, UserState& u);
 
   void on_hello(const SessionPtr& s, UserState& u, const nlohmann::json& m);
-  void on_queue_edit(const SessionPtr& s, UserState& u, const nlohmann::json& m);
+  // `known`: the tracks the edit names that exist (looked up before the hub is locked).
+  void on_queue_edit(const SessionPtr& s, UserState& u, const nlohmann::json& m, const std::set<std::string>& known);
+  std::set<std::string> existing_tracks(const nlohmann::json& m);
   void on_control(const SessionPtr& s, UserState& u, const nlohmann::json& m);
   void on_progress(const SessionPtr& s, UserState& u, const nlohmann::json& m);
   void on_transfer(const SessionPtr& s, UserState& u, const nlohmann::json& m);
@@ -118,6 +130,8 @@ class SessionHub {
   static void send(const SessionPtr& s, const nlohmann::json& message);
   static void error(const SessionPtr& s, const std::string& message);
   int64_t position_now(const UserState& u) const;
+  // Counts a change the hub made to the place and/or to playing (seq above).
+  static void changed_by_hub(UserState& u, bool place, bool playing);
   std::optional<size_t> index_of(const UserState& u, const std::string& entry_id) const;
 
   void flusher();

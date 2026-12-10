@@ -21,8 +21,11 @@
 // and the active device carries them out. Pressing play where no device is active,
 // or where the active one is not connected, makes this device the active one.
 //
-// Repeat is the active device's own setting (the server keeps none). Shuffle is not a
-// mode: shuffle the tracks before play_tracks() or append().
+// Repeat is the user's, shared like the queue: set_repeat() on any device sends it to
+// the server, and every device follows what the server says (the active device plays
+// by it). It shows at once where it was set. With a server that keeps none, it is
+// this device's own. Shuffle is not a mode: shuffle the tracks before play_tracks()
+// or append().
 //
 // Local mode (PlayerOptions::local, and always for a session without an API key,
 // i.e. a plain OpenSubsonic server): no SyncClient; the queue is kept here, by the

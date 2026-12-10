@@ -283,6 +283,114 @@ TEST_F(SyncTest, VolumeIsPerDeviceAndRemembered) {
     if (d["id"] == "pi") EXPECT_EQ(d["volume"], 40);
 }
 
+TEST_F(SyncTest, RepeatIsSharedAndKept) {
+  auto pi = device("pi"), phone = device("phone");
+  EXPECT_EQ(pi.sink->last("state")["repeat"], "off");
+  send(phone, {{"type", "queue.edit"}, {"ops", {{{"op", "replace"}, {"tracks", {t[0], t[1]}}, {"currentIndex", 1}}}}});
+  send(pi, {{"type", "progress"}, {"positionMs", 0}, {"playing", true}});  // pi becomes active
+
+  // Any device sets it, without an active one too; every device hears of it.
+  send(phone, {{"type", "control"}, {"action", "repeat"}, {"mode", "loop"}});
+  EXPECT_EQ(phone.sink->last("error")["message"], "repeat needs a mode: off, all or one");
+  send(phone, {{"type", "control"}, {"action", "repeat"}, {"mode", "all"}});
+  EXPECT_EQ(pi.sink->last("playback")["repeat"], "all");
+  EXPECT_EQ(phone.sink->last("playback")["repeat"], "all");
+
+  // With repeat all, next on the last entry goes round to the first, and previous back.
+  auto s = phone.sink->last("state");
+  send(phone, {{"type", "control"}, {"action", "next"}});
+  auto p = pi.sink->last("playback");
+  EXPECT_EQ(p["currentEntryId"], s["queue"][0]["entryId"]);
+  EXPECT_EQ(p["playing"], true);
+  send(phone, {{"type", "control"}, {"action", "previous"}});
+  EXPECT_EQ(pi.sink->last("playback")["currentEntryId"], s["queue"][1]["entryId"]);
+
+  // It stays when playback moves, and over a new queue.
+  send(pi, {{"type", "transfer"}, {"targetDeviceId", "phone"}});
+  EXPECT_EQ(phone.sink->last("playback")["repeat"], "all");
+  send(phone, {{"type", "queue.edit"}, {"ops", {{{"op", "replace"}, {"tracks", {t[1]}}}}}});
+  EXPECT_EQ(pi.sink->last("state")["repeat"], "all");
+
+  // Kept by the server across a restart.
+  hub.reset();
+  hub = std::make_unique<sync::SessionHub>(*writer, std::chrono::milliseconds(200));
+  EXPECT_EQ(hub->state_message(alice)["repeat"], "all");
+  auto back = device("pi");
+  send(back, {{"type", "control"}, {"action", "repeat"}, {"mode", "off"}});
+  send(back, {{"type", "control"}, {"action", "next"}});
+  EXPECT_EQ(back.sink->last("playback")["playing"], false);  // the end of the queue again
+}
+
+TEST_F(SyncTest, StaleProgressDoesNotUndoACommand) {
+  auto pi = device("pi"), phone = device("phone");
+  send(phone, {{"type", "queue.edit"}, {"ops", {{{"op", "replace"}, {"tracks", {t[0], t[1], t[2]}}}}}});
+  auto s = phone.sink->last("state");
+  const auto e0 = s["queue"][0]["entryId"], e1 = s["queue"][1]["entryId"], e2 = s["queue"][2]["entryId"];
+  // The first progress makes the pi the active device, and every device hears of it.
+  phone.sink->clear();
+  send(pi, {{"type", "progress"}, {"entryId", e0}, {"positionMs", 1000}, {"playing", true}, {"seq", s["seq"]}});
+  for (const auto& d : phone.sink->last("devices")["devices"])
+    if (d["id"] == "pi") EXPECT_EQ(d["active"], true);
+
+  // The phone's next; the pi's progress sent before it heard of it changes nothing.
+  const auto seen = pi.sink->last("playback")["seq"];
+  send(phone, {{"type", "control"}, {"action", "next"}});
+  EXPECT_EQ(phone.sink->last("playback")["currentEntryId"], e1);
+  send(pi, {{"type", "progress"}, {"entryId", e0}, {"positionMs", 9000}, {"playing", true}, {"seq", seen}});
+  auto p = phone.sink->last("playback");
+  EXPECT_EQ(p["currentEntryId"], e1);
+  EXPECT_LT(p["positionMs"].get<int64_t>(), 1000);
+  // Once it has heard, its reports count again; one without seq is taken as it is.
+  send(pi, {{"type", "progress"}, {"entryId", e1}, {"positionMs", 2000}, {"playing", true}, {"seq", p["seq"]}});
+  EXPECT_EQ(phone.sink->last("playback")["positionMs"], 2000);
+  send(pi, {{"type", "progress"}, {"entryId", e2}, {"positionMs", 500}, {"playing", true}});
+  EXPECT_EQ(phone.sink->last("playback")["currentEntryId"], e2);
+
+  // A report on an entry that was removed meanwhile keeps the new current entry's place.
+  send(phone, {{"type", "queue.edit"}, {"ops", {{{"op", "remove"}, {"entryIds", {e1}}}}}});
+  send(pi, {{"type", "progress"}, {"entryId", e1}, {"positionMs", 60000}, {"playing", true}});
+  p = phone.sink->last("playback");
+  EXPECT_EQ(p["currentEntryId"], e2);
+  EXPECT_LT(p["positionMs"].get<int64_t>(), 60000);
+
+  // Removing the last entry while it plays ends the queue: stopped, at the new last.
+  send(phone, {{"type", "queue.edit"}, {"ops", {{{"op", "remove"}, {"entryIds", {e2}}}}}});
+  s = phone.sink->last("state");
+  EXPECT_EQ(s["currentEntryId"], e0);
+  EXPECT_EQ(s["playing"], false);
+}
+
+TEST_F(SyncTest, ActiveDeviceLeavingStopsTheClock) {
+  auto pi = device("pi"), phone = device("phone");
+  send(phone, {{"type", "queue.edit"}, {"ops", {{{"op", "replace"}, {"tracks", {t[0]}}}}}});
+  send(pi, {{"type", "progress"}, {"positionMs", 12000}, {"playing", true}});
+  hub->disconnect(pi.session);
+  // Nothing is known to play while it is away: the place no longer runs on.
+  auto p = phone.sink->last("playback");
+  EXPECT_EQ(p["playing"], false);
+  EXPECT_EQ(p["activeDeviceId"], "pi");
+  const auto at = p["positionMs"].get<int64_t>();
+  EXPECT_GE(at, 12000);
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  EXPECT_EQ(hub->state_message(alice)["positionMs"], at);
+  EXPECT_EQ(conn->scalar_int("SELECT position_ms FROM play_queue WHERE user_id = ?", alice).value_or(0), at);
+  // Back, it tells where it went on to.
+  auto back = device("pi");
+  send(back, {{"type", "progress"}, {"positionMs", 20000}, {"playing", true}, {"seq", back.sink->last("state")["seq"]}});
+  p = phone.sink->last("playback");
+  EXPECT_EQ(p["playing"], true);
+  EXPECT_EQ(p["positionMs"], 20000);
+}
+
+TEST_F(SyncTest, LongDeviceNamesAreCut) {
+  Dev x{std::make_shared<FakeDevice>(), nullptr};
+  x.session = hub->connect(alice, x.sink);
+  // 129 bytes, the last character two of them: cut before it, not through it.
+  send(x, {{"type", "hello"}, {"deviceId", "long"}, {"deviceName", std::string(127, 'a') + "\u00e9"}});
+  for (const auto& dev : x.sink->last("devices")["devices"])
+    if (dev["id"] == "long") EXPECT_EQ(dev["name"], std::string(127, 'a'));
+}
+
 TEST_F(SyncTest, DisconnectReconnectAndRestart) {
   auto pi = device("pi"), phone = device("phone");
   send(phone, {{"type", "queue.edit"}, {"ops", {{{"op", "replace"}, {"tracks", {t[0], t[1]}}, {"currentIndex", 1}}}}});
