@@ -106,6 +106,11 @@ class Api {
 
   const Options& options() const;
 
+  // Options::include_estimated for the calls made from now on, so the setting can
+  // change while the Api is in use. options() keeps the value the Api was made with.
+  void set_include_estimated(bool include);
+  bool include_estimated() const;
+
   // Exchanges a username and password for a new API key for this device
   // (POST /ext/auth/login). `server.api_key` is not used.
   static LoginResult login(const Options& server, const std::string& username, const std::string& password,

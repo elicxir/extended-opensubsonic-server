@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include <nlohmann/json.hpp>
 
 #include "eos/client/api.h"
@@ -10,7 +12,7 @@ namespace eos::client {
 using nlohmann::json;
 
 struct Api::Impl {
-  explicit Impl(Options o) : http(std::move(o)) {}
+  explicit Impl(Options o) : http(std::move(o)), include_estimated(http.options().include_estimated) {}
 
   // Calls /rest/<endpoint> (form POST, so long id lists and search words stay out of
   // the URL) and returns the "subsonic-response" object. Throws on status "failed".
@@ -32,6 +34,7 @@ struct Api::Impl {
   void add_token(Query& params) const;
 
   Http http;
+  std::atomic<bool> include_estimated;  // Options::include_estimated, as set since
 };
 
 // Runs a parser, turning JSON type errors into Error(parse).

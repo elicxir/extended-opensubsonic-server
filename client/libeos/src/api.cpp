@@ -22,6 +22,9 @@ Api& Api::operator=(Api&&) noexcept = default;
 
 const Options& Api::options() const { return impl_->http.options(); }
 
+void Api::set_include_estimated(bool include) { impl_->include_estimated = include; }
+bool Api::include_estimated() const { return impl_->include_estimated; }
+
 json Api::Impl::rest(const std::string& endpoint, Query params) {
   params.emplace_back("f", "json");
   params.emplace_back("v", kSubsonicVersion);
@@ -69,7 +72,7 @@ json Api::Impl::ext(const std::string& method, const std::string& path, Query qu
 }
 
 json Api::Impl::ext_get(const std::string& path, Query query) {
-  if (!http.options().include_estimated) query.emplace_back("includeEstimated", "false");
+  if (!include_estimated) query.emplace_back("includeEstimated", "false");
   return ext("GET", path, std::move(query));
 }
 

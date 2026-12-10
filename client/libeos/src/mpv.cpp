@@ -556,6 +556,7 @@ Mpv::Mpv(MpvOptions options) : impl_(std::make_unique<Impl>()) {
       // the gain where the peak would clip.
       "--replaygain=" + (o.replay_gain == "off" ? std::string("no") : o.replay_gain),
       "--replaygain-preamp=" + std::to_string(o.preamp_db),
+      "--replaygain-fallback=" + std::to_string(o.fallback_db),
       "--volume=" + std::to_string(o.volume),
       std::string("--mute=") + (o.muted ? "yes" : "no"),
       "--audio-device=" + (o.audio_device.empty() ? std::string("auto") : o.audio_device),
@@ -591,7 +592,29 @@ std::string Mpv::problem() const {
   return impl_->problem;
 }
 
-void Mpv::play(const std::string& url, double start_seconds, bool paused, const TrackInfo&) {
+namespace {
+
+// Per-file options for a track (loadfile's last argument): they do not carry over to
+// the track queued after it.
+json file_options(const TrackInfo& info, double start_seconds = 0) {
+  json o = json::object();
+  char text[32];
+  if (start_seconds > 0.5) {
+    std::snprintf(text, sizeof(text), "%.2f", start_seconds);
+    o["start"] = text;
+  }
+  if (info.tagless) {
+    // No tags to read: mpv applies the fallback gain whenever its ReplayGain is off.
+    std::snprintf(text, sizeof(text), "%.2f", std::clamp(info.gain_db, -100.0, 30.0));
+    o["replaygain"] = "no";
+    o["replaygain-fallback"] = text;
+  }
+  return o;
+}
+
+}  // namespace
+
+void Mpv::play(const std::string& url, double start_seconds, bool paused, const TrackInfo& info) {
   {
     std::lock_guard lock(impl_->mutex);
     if (!impl_->problem.empty()) return;
@@ -601,17 +624,14 @@ void Mpv::play(const std::string& url, double start_seconds, bool paused, const 
     impl_->duration = 0;
   }
   impl_->send({"set_property", "pause", paused});
-  if (start_seconds > 0.5) {
-    // A per-file option: it must not carry over to the track queued after it.
-    char start[32];
-    std::snprintf(start, sizeof(start), "%.2f", start_seconds);
-    impl_->send({"loadfile", url, "replace", -1, {{"start", start}}});
-  } else {
+  const json options = file_options(info, start_seconds);
+  if (!options.empty())
+    impl_->send({"loadfile", url, "replace", -1, options});
+  else
     impl_->send({"loadfile", url, "replace"});
-  }
 }
 
-void Mpv::set_next(const std::string& url, const TrackInfo&) {
+void Mpv::set_next(const std::string& url, const TrackInfo& info) {
   bool had;
   {
     std::lock_guard lock(impl_->mutex);
@@ -620,7 +640,12 @@ void Mpv::set_next(const std::string& url, const TrackInfo&) {
     impl_->has_next = !url.empty();
   }
   if (had) impl_->send({"playlist-remove", 1});
-  if (!url.empty()) impl_->send({"loadfile", url, "append"});
+  if (url.empty()) return;
+  const json options = file_options(info);
+  if (!options.empty())
+    impl_->send({"loadfile", url, "append", -1, options});
+  else
+    impl_->send({"loadfile", url, "append"});
 }
 
 void Mpv::set_paused(bool paused) { impl_->send({"set_property", "pause", paused}); }
@@ -657,9 +682,10 @@ double Mpv::duration() const {
   return impl_->duration;
 }
 
-void Mpv::set_replay_gain(const std::string& mode, double preamp_db) {
+void Mpv::set_replay_gain(const std::string& mode, double preamp_db, double fallback_db) {
   impl_->send({"set_property", "replaygain", mode == "off" ? std::string("no") : mode});
   impl_->send({"set_property", "replaygain-preamp", preamp_db});
+  impl_->send({"set_property", "replaygain-fallback", fallback_db});
 }
 
 void Mpv::set_audio_device(const std::string& id) {

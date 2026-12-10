@@ -240,9 +240,24 @@ void Api::delete_playlist(const std::string& id) { impl_->rest("deletePlaylist",
 
 // ---- play queue ----
 
+// Both try the index-based calls (OpenSubsonic's indexBasedQueue) first. A server
+// without them (an older Navidrome) has only the calls by song id; a failure other than
+// "unreachable" or "not allowed" is taken to mean that.
+namespace {
+bool try_older(const Error& e) { return !e.offline() && !e.unauthorized() && !e.forbidden(); }
+}  // namespace
+
 PlayQueue Api::play_queue() {
-  auto r = impl_->rest("getPlayQueueByIndex");
-  return parsed("getPlayQueueByIndex", [&] { return parse::play_queue(object(r, "playQueueByIndex")); });
+  try {
+    auto r = impl_->rest("getPlayQueueByIndex");
+    return parsed("getPlayQueueByIndex", [&] { return parse::play_queue(object(r, "playQueueByIndex")); });
+  } catch (const Error& e) {
+    if (!try_older(e)) throw;
+  }
+  auto r = impl_->rest("getPlayQueue");
+  // No queue saved: no playQueue at all.
+  if (!r.contains("playQueue")) return {};
+  return parsed("getPlayQueue", [&] { return parse::play_queue(object(r, "playQueue")); });
 }
 
 void Api::save_play_queue(const std::vector<std::string>& song_ids, int current_index, int64_t position_ms) {
@@ -252,7 +267,19 @@ void Api::save_play_queue(const std::vector<std::string>& song_ids, int current_
     p.emplace_back("currentIndex", std::to_string(current_index));
     p.emplace_back("position", std::to_string(position_ms));
   }
-  impl_->rest("savePlayQueueByIndex", std::move(p));
+  try {
+    impl_->rest("savePlayQueueByIndex", p);
+    return;
+  } catch (const Error& e) {
+    if (!try_older(e)) throw;
+  }
+  Query older;
+  add_ids(older, "id", song_ids);
+  if (current_index >= 0 && static_cast<size_t>(current_index) < song_ids.size()) {
+    older.emplace_back("current", song_ids[static_cast<size_t>(current_index)]);
+    older.emplace_back("position", std::to_string(position_ms));
+  }
+  impl_->rest("savePlayQueue", std::move(older));
 }
 
 // ---- media ----
