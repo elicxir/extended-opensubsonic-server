@@ -63,6 +63,12 @@ struct SyncState {
   // The active device's volume and mute; empty while there is no active device.
   std::optional<int> volume;
   std::optional<bool> muted;
+  // off, all, one: the user's, not the active device's. Empty from a server that
+  // keeps none (older than eos 1.3).
+  std::optional<std::string> repeat;
+  // Goes up each time the server itself changes where playback is (a command, an
+  // edit that moves the current entry). Progress carries the last one heard of.
+  int64_t seq = 0;
   int64_t at = 0;  // server time (UNIX ms) when position_ms was true
   std::vector<SyncDevice> devices;
 
@@ -76,7 +82,7 @@ struct SyncState {
 // What on_change reports as changed (bits).
 enum SyncChange : unsigned {
   sync_queue = 1,       // the queue (a `state` message; playback comes with it)
-  sync_playback = 2,    // current entry, position, playing, active device, volume
+  sync_playback = 2,    // current entry, position, playing, active device, volume, repeat
   sync_devices = 4,     // the device list
   sync_connection = 8,  // status()
 };
@@ -122,6 +128,9 @@ struct Progress {
   bool playing = false;
   std::optional<int> volume;
   std::optional<bool> muted;
+  // SyncState::seq as this device last heard it: a report made before the server's
+  // latest change is not taken for where playback is.
+  std::optional<int64_t> seq;
 };
 
 class SyncClient {
@@ -170,6 +179,7 @@ class SyncClient {
   bool previous();  // past 3 s: the same entry from its start
   bool set_volume(int volume);                       // the active device's, 0..100
   bool set_muted(std::optional<bool> muted = std::nullopt);  // empty: toggles
+  bool set_repeat(const std::string& mode);                  // off, all, one
 
   // ---- the active device ----
   bool progress(const Progress& p);

@@ -18,10 +18,10 @@
 
 | `type` | 項目 | 説明 |
 | --- | --- | --- |
-| `hello` | `deviceId`（1〜128 文字、端末ごとに固定）、`deviceName?`、`client?` | 端末を登録します。`deviceId` は 1 人のユーザーのものです（別のユーザーが使うと `error`） |
+| `hello` | `deviceId`（1〜128 文字、端末ごとに固定）、`deviceName?`、`client?` | 端末を登録します。`deviceId` は 1 人のユーザーのものです（別のユーザーが使うと `error`）。`deviceName` と `client` は 128 バイトまでで、長いものは切り詰めます |
 | `queue.edit` | `ops`（下記） | 届いた順にそのまま適用します |
 | `control` | `action` と値（下記） | リモコンの操作 |
-| `progress` | `entryId?`、`positionMs`、`playing`、`volume?`、`muted?` | 再生端末が今の状態を知らせます。10 秒ごとと、曲の切り替え、シーク、一時停止、音量の変更のとき |
+| `progress` | `entryId?`、`positionMs`、`playing`、`volume?`、`muted?`、`seq?` | 再生端末が今の状態を知らせます。10 秒ごとと、曲の切り替え、シーク、一時停止、音量の変更のとき。`seq` は最後に受け取った `seq`（下記） |
 | `transfer` | `targetDeviceId` | 再生端末を切り替えます。相手は接続中でなければなりません |
 | `forget` | `deviceId` | 接続していない端末を一覧（とデータベース）から消します。接続中の端末と再生端末は消せません（`error`）。消した端末も、また `hello` を送れば一覧に戻ります |
 
@@ -36,7 +36,7 @@
 | `clear` | | |
 
 - 存在しない曲（`trackId`）は入れません。
-- 再生中の項目を消すと、その位置に来た次の項目が再生中になり、位置は 0 に戻ります。最後の項目を消したときは前の項目です。
+- 再生中の項目を消すと、その位置に来た次の項目が再生中になり、位置は 0 に戻ります。再生中の最後の項目を消したときはキューの終わりと同じで、新しい最後の項目の頭で止まります。
 - 再生中の項目がないときに `insert` すると、入れた最初の項目が再生中になります。
 - 何も変わらなかった編集は配りません。
 
@@ -47,8 +47,9 @@
 | `play`、`pause` | | 再生中の項目がなければ先頭から |
 | `seek` | `positionMs` | |
 | `jump` | `entryId` | その項目の頭から |
-| `next` | | 最後の項目なら停止します |
-| `previous` | | 3 秒より後ろなら同じ曲の頭へ、それ以前なら前の曲へ |
+| `next` | | 最後の項目なら停止します（リピートが `all` なら先頭へ） |
+| `previous` | | 3 秒より後ろなら同じ曲の頭へ、それ以前なら前の曲へ（先頭の項目でリピートが `all` なら最後の項目へ） |
+| `repeat` | `mode`（`off`・`all`・`one`） | リピート。再生端末だけでなく、ユーザーの再生全体の設定です |
 | `volume` | `volume`（0〜100） | 再生端末の音量 |
 | `mute` | `muted?`（省略で反転） | 再生端末の消音 |
 
@@ -59,8 +60,8 @@
 | `type` | 項目 | 送るとき |
 | --- | --- | --- |
 | `state` | `queue`、`revision` と下の再生状態の項目すべて | `hello` の直後と、キューが変わったとき（全端末へ） |
-| `playback` | `revision`、`currentEntryId`、`positionMs`、`playing`、`activeDeviceId`、`volume`、`muted`、`at` | `control`、`progress`、`transfer` のたび（全端末へ） |
-| `devices` | `devices`：`[{"id", "name", "client", "connected", "active", "volume", "muted"}]` | 端末の接続・切断、`transfer`、`forget` のとき |
+| `playback` | `revision`、`currentEntryId`、`positionMs`、`playing`、`activeDeviceId`、`volume`、`muted`、`repeat`、`seq`、`at` | `control`、`progress`、`transfer` のたび（全端末へ） |
+| `devices` | `devices`：`[{"id", "name", "client", "connected", "active", "volume", "muted"}]` | 端末の接続・切断、`transfer`、`forget` と、最初の `progress` で再生端末が決まったとき |
 | `error` | `message` | 送った端末へだけ |
 
 - `revision` はキューの中身が変わるたびに 1 増えます。
@@ -71,7 +72,9 @@
 
 - 競合は扱いません。`queue.edit` も `control` も届いた順に適用し、結果を全端末に配ります。
 - `progress` は再生端末のものだけを使い、ほかの端末からのものは黙って捨てます。再生端末が決まっていないときは、最初に `progress` を送った端末が再生端末になります。
-- 再生端末が切断しても、再生端末のままです。ほかの端末には `devices` で「切断中」と見えます。
+- `seq` は、サーバーが自分で再生状態を変えるたびに 1 増えます（`control`、再生中の項目を動かす `queue.edit`、再生端末の切断）。再生端末自身の `progress` と `transfer` では増えません。`progress` には最後に受け取った `seq` を入れてください。リモコンの操作より前に送られた `progress` は、その操作が変えた部分（再生中の項目と位置、または再生中かどうか）には使いません。`seq` のない `progress` は、そのまま使います。
+- `progress` の `entryId` がもうキューにないときは、位置も使いません（再生中の項目の位置ではないので）。
+- 再生端末が切断しても、再生端末のままです。ほかの端末には `devices` で「切断中」と見えます。鳴っているかどうか分からないので、位置をその時点で止め、`playing` を `false` にして配ります。戻ってきたら、その `progress` で再生中に戻ります。
 - キューは保存してから配ります。再生位置は一時停止・切り替え・再生端末の切断のときと、再生中は 30 秒ごとに保存します。
 - REST の `savePlayQueue`・`savePlayQueueByIndex` も同じキューを置き換え、接続中の端末に `state` を配ります。`getPlayQueue` は再生端末が報告した最新の位置を返します。
 
@@ -86,7 +89,7 @@
 
 - 切断中の端末は、手元のキューで再生を続けます。
 - 再接続したら `hello` を送り、受け取った `state` に合わせます。
-- まだ再生端末なら、鳴らし続けていた位置を `progress` で送ります。それが新しい位置になります。再生端末でなくなっていたら音を止めます。
+- まだ再生端末なら、鳴らし続けていた位置を `progress` で送ります（`seq` は `state` のもの）。それが新しい位置になります。再生端末でなくなっていたら音を止めます。
 
 ## 音量
 
@@ -95,6 +98,14 @@
 - 再生端末側でボタンやつまみで変えたときは、`progress` に `volume`・`muted` を入れて知らせます。
 - 再生端末を切り替えると、切り替え先の端末の音量になります。
 - その値を mpv の音量に当てるか、ALSA のミキサーに当てるかは、クライアントが決めます。
+
+## リピート
+
+- リピート（`off`・`all`・`one`）はユーザーの再生全体に 1 つで、キューと一緒にサーバーに保存します。どの端末からでも `control` の `repeat` で変えられ、`playback` と `state` の `repeat` で全端末に配ります。
+- 再生端末を切り替えても、リピートはそのままです。
+- 曲の終わりで次へ進むか（`all` なら最後の項目の次は先頭、`one` なら同じ曲をもう一度）は、再生端末がこの値に従って決めます。
+- `next`・`previous` を手で押したときは、`one` でも前後の曲へ移ります。
+- `repeat` を送ってこない古いサーバーでは、クライアントは自分の設定で再生してかまいません。
 
 ## 再生回数
 
@@ -117,13 +128,13 @@
 → {"type":"hello","deviceId":"pi-livingroom","deviceName":"Pi","client":"eos-pi/0.1"}
 ← {"type":"state","revision":3,"queue":[{"entryId":"E1","trackId":"T1"},{"entryId":"E2","trackId":"T2"}],
    "currentEntryId":"E1","positionMs":42000,"playing":false,"activeDeviceId":"pi-livingroom",
-   "volume":60,"muted":false,"at":1795750000000}
+   "volume":60,"muted":false,"repeat":"off","seq":5,"at":1795750000000}
 ← {"type":"devices","devices":[{"id":"pi-livingroom","name":"Pi","client":"eos-pi/0.1",
    "connected":true,"active":true,"volume":60,"muted":false}]}
 → {"type":"control","action":"play"}
 ← {"type":"playback","revision":3,"currentEntryId":"E1","positionMs":42000,"playing":true,
-   "activeDeviceId":"pi-livingroom","volume":60,"muted":false,"at":1795750001000}
-→ {"type":"progress","entryId":"E1","positionMs":52000,"playing":true}
+   "activeDeviceId":"pi-livingroom","volume":60,"muted":false,"repeat":"off","seq":6,"at":1795750001000}
+→ {"type":"progress","entryId":"E1","positionMs":52000,"playing":true,"seq":6}
 → {"type":"queue.edit","ops":[{"op":"insert","afterEntryId":"E1","tracks":["T9"]}]}
 ← {"type":"state","revision":4,"queue":[…],…}
 ```

@@ -64,6 +64,9 @@ struct Player::Impl {
   int volume = 100;
   bool muted = false;
   std::string repeat = "off";
+  // set_repeat(): the mode sent to the server, until it comes back (or is taken as lost).
+  std::optional<std::string> repeat_sent;
+  int64_t repeat_sent_at = 0;
   int failures = 0;
   double retried_at = -1;
   bool stalled = false;
@@ -74,6 +77,7 @@ struct Player::Impl {
     int64_t position_ms;
     bool playing;
     int64_t at;
+    int64_t seq;  // the server's seq it was sent with
   };
   std::deque<Sent> pending;  // our progress reports, oldest first
   std::vector<PlayRecord> plays;
@@ -132,6 +136,7 @@ struct Player::Impl {
   void gain_active();
   void lose_active();
   void follow();
+  void follow_repeat();
 
   // events
   void on_sync(const SyncState& s, unsigned what);
@@ -208,6 +213,7 @@ void Player::Impl::report() {
     server.at = now_ms();
     server.volume = volume;
     server.muted = muted;
+    server.repeat = repeat;
     save_local();
     return;
   }
@@ -218,7 +224,8 @@ void Player::Impl::report() {
   p.playing = playing;
   p.volume = volume;
   p.muted = muted;
-  if (sync->progress(p)) pending.push_back({p.position_ms, p.playing, now_ms()});
+  p.seq = server.seq;
+  if (sync->progress(p)) pending.push_back({p.position_ms, p.playing, now_ms(), server.seq});
 }
 
 void Player::Impl::schedule_progress() {
@@ -351,6 +358,19 @@ void Player::Impl::follow() {
   schedule_progress();
 }
 
+// The server's repeat, unless ours is still on its way.
+void Player::Impl::follow_repeat() {
+  if (!server.repeat) return;  // a server that keeps none: this device's own
+  if (repeat_sent) {
+    if (*server.repeat != *repeat_sent && now_ms() - repeat_sent_at < kEchoWaitMs) return;
+    repeat_sent.reset();
+  }
+  if (*server.repeat == repeat) return;
+  repeat = *server.repeat;
+  next_set = false;
+  update_next();
+}
+
 // ---- events from the server ----
 
 void Player::Impl::on_sync(const SyncState& s, unsigned what) {
@@ -383,6 +403,7 @@ void Player::Impl::on_sync(const SyncState& s, unsigned what) {
     }
   }
   if (status == SyncStatus::connected && !provisional) reconcile(what);
+  if (what & (sync_playback | sync_queue)) follow_repeat();
   if (active && (what & sync_queue)) update_next();
   unsigned changes = 0;
   if (what & sync_queue) changes |= player_queue | player_playback;
@@ -394,7 +415,10 @@ void Player::Impl::on_sync(const SyncState& s, unsigned what) {
 
 void Player::Impl::reconcile(unsigned what) {
   const int64_t now = now_ms();
-  while (!pending.empty() && now - pending.front().at > kEchoWaitMs) pending.pop_front();
+  // Reports older than a change the server made (a remote control's command) do not
+  // come back as they were sent: the server's state is what to follow now.
+  while (!pending.empty() && (now - pending.front().at > kEchoWaitMs || pending.front().seq < server.seq))
+    pending.pop_front();
   const bool server_says_active = server.active_device_id == device.device_id;
   if (!server_says_active) {
     // Another device plays now. (Not while our own take-over is still on its way:
@@ -657,11 +681,16 @@ void Player::Impl::apply_local(const std::vector<QueueOp>& ops) {
       if (q.size() == size) continue;
       if (current_gone) {
         // The next entry (now in the same place) becomes current.
+        const size_t at = *current - before_current;
         if (q.empty()) {
           server.current_entry_id.reset();
           server.playing = false;
+        } else if (at >= q.size()) {
+          // It was the last: the end of the queue, stopped at the start of the new last.
+          server.current_entry_id = q.back().entry_id;
+          server.playing = false;
         } else {
-          server.current_entry_id = q[std::min(*current - before_current, q.size() - 1)].entry_id;
+          server.current_entry_id = q[at].entry_id;
         }
         server.position_ms = 0;
       }
@@ -754,6 +783,7 @@ Player::Player(std::shared_ptr<Api> api, SyncDeviceInfo device, Output& output, 
     }
     if (i.server.volume) i.volume = *i.server.volume;
     if (i.server.muted) i.muted = *i.server.muted;
+    if (i.server.repeat) i.repeat = *i.server.repeat;
     return;
   }
   std::weak_ptr<Worker> w = impl_->worker;
@@ -1023,9 +1053,17 @@ void Player::set_muted(bool muted) {
 void Player::set_repeat(const std::string& mode) {
   if (mode != "off" && mode != "all" && mode != "one") return;
   impl_->post([i = impl_.get(), mode] {
+    // Shown (and played by, when active) at once; the server's answer follows.
     i->repeat = mode;
     i->next_set = false;
     i->update_next();
+    if (i->local) {
+      i->server.repeat = mode;
+      i->save_local();
+    } else if (i->sync->set_repeat(mode)) {
+      i->repeat_sent = mode;
+      i->repeat_sent_at = now_ms();
+    }
     i->publish(player_playback);
   });
 }

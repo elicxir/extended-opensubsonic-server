@@ -25,6 +25,8 @@ struct StoredQueue {
   int64_t changed_at = 0;
   std::string changed_by;
   std::vector<QueueEntry> entries;
+  // off, all, one. Empty when writing: the stored one stays ("off" for a new queue).
+  std::optional<std::string> repeat;
 };
 
 // The user's queue, or nothing when none was ever saved.
@@ -33,8 +35,8 @@ std::optional<StoredQueue> read_queue(db::Connection& c, int64_t user_id);
 // Writes the whole queue in place of the stored one. Run inside a transaction.
 void write_queue(db::Connection& w, int64_t user_id, const StoredQueue& q);
 
-// Writes only where playback is (current_index, position_ms, active_device); the entries
-// and the rest stay as stored. A queue that was never saved gets its row from `q`.
+// Writes only where playback is (current_index, position_ms, active_device, and repeat
+// when given); the entries and the rest stay as stored. A queue that was never saved gets its row from `q`.
 void write_queue_position(db::Connection& w, int64_t user_id, const StoredQueue& q);
 
 }  // namespace eos::sync

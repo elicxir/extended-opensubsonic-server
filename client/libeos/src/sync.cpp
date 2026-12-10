@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <thread>
 
@@ -25,6 +26,16 @@ int64_t local_ms() {
   using namespace std::chrono;
   return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
+
+// The local side of the server's clock: a clock that does not jump when the system's
+// is set (NTP, a change of time zone does not matter either).
+int64_t steady_ms() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+// How many of the latest estimates of the clocks' difference count.
+constexpr size_t kClockSamples = 16;
 
 bool curl_has_websockets() {
   static std::once_flag once;
@@ -151,8 +162,9 @@ struct SyncClient::Impl {
   mutable std::mutex mutex;  // state, status, clock
   SyncState state;
   SyncStatus status = SyncStatus::stopped;
-  int64_t clock_offset = 0;  // server time - local time
-  bool have_offset = false;
+  // server time - steady_ms(); until the server says, this machine's clock is taken
+  int64_t clock_offset = local_ms() - steady_ms();
+  std::deque<int64_t> clock_samples;  // the latest estimates of it, oldest first
 
   std::mutex io_mutex;   // the handle
   CURL* handle = nullptr;
@@ -238,10 +250,11 @@ void SyncClient::Impl::receive(const std::string& text, bool& answered, bool& re
     }
     if (applied.changes & sync_playback) {
       // `at` is no later than the server's clock when it sent this, so the largest
-      // at - local time seen comes closest to the clocks' difference.
-      int64_t candidate = state.at - local_ms();
-      if (!have_offset || candidate > clock_offset) clock_offset = candidate;
-      have_offset = true;
+      // at - local time seen comes closest to the clocks' difference. Only the latest
+      // count: when the server's clock is set, the estimate follows within a few.
+      clock_samples.push_back(state.at - steady_ms());
+      if (clock_samples.size() > kClockSamples) clock_samples.pop_front();
+      clock_offset = *std::max_element(clock_samples.begin(), clock_samples.end());
     }
   }
   if (applied.error) {
@@ -289,7 +302,7 @@ bool SyncClient::Impl::connect_once(bool& answered) {
   }
   {
     std::lock_guard lock(mutex);
-    have_offset = false;
+    clock_samples.clear();
   }
 
   bool refused = false;
@@ -416,12 +429,12 @@ bool SyncClient::is_shared() const {
 
 int64_t SyncClient::server_time() const {
   std::lock_guard lock(impl_->mutex);
-  return local_ms() + impl_->clock_offset;
+  return steady_ms() + impl_->clock_offset;
 }
 
 int64_t SyncClient::position_now() const {
   std::lock_guard lock(impl_->mutex);
-  return impl_->state.position_at(local_ms() + impl_->clock_offset);
+  return impl_->state.position_at(steady_ms() + impl_->clock_offset);
 }
 
 bool SyncClient::edit(const std::vector<QueueOp>& ops) {
@@ -453,6 +466,9 @@ bool SyncClient::next() { return impl_->send(sync_message::control("next")); }
 bool SyncClient::previous() { return impl_->send(sync_message::control("previous")); }
 bool SyncClient::set_volume(int volume) {
   return impl_->send(sync_message::control("volume", {{"volume", std::clamp(volume, 0, 100)}}));
+}
+bool SyncClient::set_repeat(const std::string& mode) {
+  return impl_->send(sync_message::control("repeat", {{"mode", mode}}));
 }
 bool SyncClient::set_muted(std::optional<bool> muted) {
   return impl_->send(muted ? sync_message::control("mute", {{"muted", *muted}}) : sync_message::control("mute"));

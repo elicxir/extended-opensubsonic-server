@@ -94,9 +94,17 @@ TEST(PlayerLocal, QueueEditsFollowTheServersRules) {
   ASSERT_TRUE(eventually([&] { return tracks_of(p.state()) == std::vector<std::string>{"t1", "t9", "t4", "t3"}; }));
   ASSERT_TRUE(eventually([&] { return out.next() == "track:t4"; }));
 
+  // Removing the last entry while it plays is the end of the queue: it stops, at the
+  // start of the new last one.
+  p.jump(p.state().shared.queue.back().entry_id);
+  ASSERT_TRUE(eventually([&] { return out.url() == "track:t3"; }));
+  p.remove({*p.state().current_entry_id});
+  ASSERT_TRUE(eventually([&] { return !p.state().playing && p.state().current_track_id == "t4"; }));
+
   p.clear();
-  ASSERT_TRUE(eventually([&] { return out.url().empty() && !p.state().playing; }));
-  EXPECT_TRUE(p.state().shared.queue.empty());
+  ASSERT_TRUE(eventually([&] { return p.state().shared.queue.empty(); }));
+  EXPECT_TRUE(out.url().empty());
+  EXPECT_FALSE(p.state().playing);
 }
 
 TEST(PlayerLocal, TransportRepeatAndPlays) {
@@ -161,10 +169,12 @@ TEST(PlayerLocal, SavedQueueIsShownNotPlayed) {
     p.play_tracks({"t1", "t2", "t3"}, 1);
     ASSERT_TRUE(eventually([&] { return out.url() == "track:t2"; }));
     p.seek(30000);
+    p.set_repeat("one");
     p.pause();
     ASSERT_TRUE(eventually([&] {
       std::lock_guard lock(saved.mutex);
-      return saved.queue && !saved.queue->playing && saved.queue->position_ms == 30000;
+      return saved.queue && !saved.queue->playing && saved.queue->position_ms == 30000 &&
+             saved.queue->repeat == "one";
     }));
   }
   FakeOutput out;
@@ -179,6 +189,7 @@ TEST(PlayerLocal, SavedQueueIsShownNotPlayed) {
   EXPECT_FALSE(p.state().playing);
   EXPECT_EQ(out.url(), "");  // starting the app makes no sound
   EXPECT_EQ(p.position_ms(), 30000);
+  EXPECT_EQ(p.state().repeat, "one");  // kept with the queue
   p.play();
   ASSERT_TRUE(eventually([&] { return out.url() == "track:t2"; }));
   EXPECT_EQ(out.start(), 30);
