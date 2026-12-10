@@ -20,6 +20,9 @@ struct TrackInfo {
   std::string title, artist, album;
   std::string cover_url;  // carries the API key, like the stream URL
   double gain_db = 0;     // the volume change to apply; mpv reads the tags instead
+  // The stream carries no ReplayGain tags (the server transcoded it): an output that
+  // reads tags applies gain_db instead.
+  bool tagless = false;
 };
 
 // What an Output reports. Called on the output's own thread.

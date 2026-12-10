@@ -23,6 +23,7 @@ struct MpvOptions {
   bool muted = false;
   std::string replay_gain = "track";   // track, album, off (from the file's tags)
   double preamp_db = 0;
+  double fallback_db = 0;              // for a file without ReplayGain tags (and always while "off")
   std::string audio_device = "auto";   // an id from audio_devices()
   std::vector<std::string> extra_args;  // more mpv options, e.g. "--audio-buffer=0.5"
 };
@@ -54,8 +55,10 @@ class Mpv : public Output {
   double position() const override;
   double duration() const override;
 
-  // "track", "album" or "off"; preamp in dB.
-  void set_replay_gain(const std::string& mode, double preamp_db);
+  // "track", "album" or "off"; preamp in dB. fallback_db is the gain for a file without
+  // ReplayGain tags; mpv applies it even while the mode is "off", so pass 0 then.
+  // A track handed over with TrackInfo::tagless plays at its own gain_db instead.
+  void set_replay_gain(const std::string& mode, double preamp_db, double fallback_db = 0);
   void set_audio_device(const std::string& id);  // "auto": the system default
   // The devices mpv can play to (without "auto").
   std::vector<AudioDevice> audio_devices() const;

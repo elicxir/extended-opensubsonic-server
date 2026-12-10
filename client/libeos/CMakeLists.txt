@@ -4,7 +4,7 @@
 #   add_subdirectory(path/to/eos/client/libeos)
 #   target_link_libraries(app PRIVATE eos::client)
 cmake_minimum_required(VERSION 3.21)
-project(libeos VERSION 1.3.0 LANGUAGES CXX)
+project(libeos VERSION 1.4.0 LANGUAGES CXX)
 
 option(LIBEOS_BUILD_TESTS "Build the libeos tests" ${PROJECT_IS_TOP_LEVEL})
 
